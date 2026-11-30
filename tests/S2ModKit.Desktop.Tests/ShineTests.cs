@@ -1,3 +1,4 @@
+using System.Globalization;
 using S2ModKit.Adapters.Preview;
 using S2ModKit.Adapters.Source2;
 using S2ModKit.Domain;
@@ -26,6 +27,36 @@ public sealed class ShineTests
         ShineMath.Apply(rgba, null, 0f);
 
         Assert.Equal(new byte[] { 1, 2, 3, 200, 4, 5, 6, 240 }, rgba);
+    }
+
+    [Fact]
+    public void CelestePreviewUsesSourceDrawOrderAcrossRenderBuckets()
+    {
+        var game = Environment.GetEnvironmentVariable("S2MODKIT_TEST_PREVIEW_GAME");
+        if (string.IsNullOrWhiteSpace(game))
+        {
+            Assert.Skip("Set S2MODKIT_TEST_PREVIEW_GAME on a machine with OpenGL 4.6 to enable this check.");
+            return;
+        }
+
+        const string ModelPath = "models/heroes_wip/unicorn/unicorn.vmdl_c";
+        var archive = Path.Combine(game, "citadel", "pak01_dir.vpk");
+        using var package = new Package();
+        package.Read(archive);
+        package.ReadEntry(package.FindEntry(ModelPath)!, out var bytes);
+        using var resource = new ValveResourceFormat.Resource { FileName = ModelPath };
+        resource.Read(new MemoryStream(bytes));
+        var model = Assert.IsType<ValveResourceFormat.ResourceTypes.Model>(resource.DataBlock);
+        var expected = model.GetEmbeddedMeshesForLod(0)
+            .SelectMany(item => item.Mesh.Data["m_sceneObjects"].Values)
+            .SelectMany(scene => scene["m_drawCalls"].Values)
+            .Select(draw => (draw["m_material"].ToString(CultureInfo.InvariantCulture), (int)draw["m_nIndexCount"].ToInt64(CultureInfo.InvariantCulture)))
+            .ToArray();
+
+        using var gl = new OffscreenGlContext();
+        using var preview = PreviewSession.Open(new PreviewSessionOptions([archive], ModelPath));
+        Assert.Equal(expected, preview.Parts.Select(part => (part.Material, part.Indices)).ToArray());
+        Assert.Equal(PartMasks.Pieces(bytes, ModelPath), preview.Pieces);
     }
 
     /// <summary>Live check (S2MODKIT_TEST_GAME): a shiny Wraith part's normal-roughness texture is built with lower roughness (the stored channel that holds it) in a

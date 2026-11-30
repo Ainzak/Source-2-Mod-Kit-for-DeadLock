@@ -1125,6 +1125,7 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
         }
 
         var evidence = new List<object>();
+        var sharedColorPixels = new Dictionary<string, (ReadOnlyMemory<byte> Compiled, byte[] Rgba, int Width, int Height)>(StringComparer.OrdinalIgnoreCase);
         if (sharedRecolors.Length > 0)
         {
             var archives = new List<string>();
@@ -1135,7 +1136,7 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
 
             archives.Add(Path.Combine(settings.Game, "citadel", "pak01_dir.vpk"));
             archives.Add(Path.Combine(settings.Game, "core", "pak01_dir.vpk"));
-            var workshop = new S2ModKit.Adapters.Source2.VrfTextureWorkshop();
+            var workshop = new S2ModKit.Adapters.Source2.VrfTextureWorkshop(fastBc7: true);
             foreach (var group in sharedRecolors.GroupBy(part => part.Texture, StringComparer.OrdinalIgnoreCase))
             {
                 var texture = await workshop.DecodeAsync(archives, group.Key, cancellationToken).ConfigureAwait(false);
@@ -1152,7 +1153,12 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
                     evidence.Add(new { part = part.Part, texture = group.Key, change = part.Change, texels, meanBefore = before.ToString(), meanAfter = RecolorMath.Mean(rgba, part.Mask).ToString() });
                 }
 
-                entries[group.Key + "_c"] = await workshop.CompileAsync(texture, rgba, settings.StagingRoot, cancellationToken).ConfigureAwait(false);   // in place: no compiler
+                var compiled = await workshop.CompileAsync(texture, rgba, settings.StagingRoot, cancellationToken).ConfigureAwait(false);   // in place: no compiler
+                entries[group.Key + "_c"] = compiled;
+                if (opacities.Count > 0 || ownRecolors.Count > 0)
+                {
+                    sharedColorPixels[group.Key] = (compiled, rgba, texture.Width, texture.Height);
+                }
             }
 
             // the materials' colour settings (tints, glow, outline) and glow colour texture follow (MaterialColors)
@@ -1223,7 +1229,7 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
                         shineEvidence.Add(new { part = part.Part, texture = group.Key, shine = part.Shine, codec = codec.ToString() });
                     }
 
-                    entries[group.Key + "_c"] = S2ModKit.Adapters.Source2.InPlaceTexture.Write(compiled, group.Key + "_c", width, height, rgba);
+                    entries[group.Key + "_c"] = S2ModKit.Adapters.Source2.InPlaceTexture.Write(compiled, group.Key + "_c", width, height, rgba, fastCopy: false, fastBc7: true);
                 }
                 catch (S2ModKitException exception) when (exception.Error.Code.StartsWith("RECOLOR_", StringComparison.Ordinal))
                 {
@@ -1372,9 +1378,15 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
                     {
                         var colour = textures.GetValueOrDefault("g_tColor")
                             ?? throw Errors.Unsupported("MATERIAL_OPACITY_NO_TEXTURE", $"'{material}' has no colour texture, so this part cannot get its own colours.", "Change the whole part instead.");
-                        var compiled = (entries.TryGetValue(colour + "_c", out var sharedColour) ? sharedColour.ToArray() : ReadFirst(archives, colour + "_c"))   // whole parts' recolors included
+                        var hasSharedColour = entries.TryGetValue(colour + "_c", out var sharedColour);
+                        var compiled = (hasSharedColour ? sharedColour.ToArray() : ReadFirst(archives, colour + "_c"))   // whole parts' recolors included
                             ?? throw Errors.Input("MATERIAL_OPACITY_MISSING", $"The texture '{colour}' is not in the game{(mod is null ? string.Empty : " or the mod")}.", "Open the preview again.");
-                        var (rgba, width, height, _) = S2ModKit.Adapters.Source2.InPlaceTexture.ReadStored(compiled, colour + "_c");
+                        // Opacity can make previously transparent texels visible. Use the recolor before BC7 quantization
+                        // so the private copy does not inherit compression artifacts from the shared alpha channel.
+                        var (rgba, width, height, _) = sharedColorPixels.TryGetValue(colour, out var sharedPixels) &&
+                            sharedColour.Equals(sharedPixels.Compiled)
+                            ? ((byte[])sharedPixels.Rgba.Clone(), sharedPixels.Width, sharedPixels.Height, ValveResourceFormat.TextureDecoders.TextureCodec.None)
+                            : S2ModKit.Adapters.Source2.InPlaceTexture.ReadStored(compiled, colour + "_c");
                         if (recolor is not null)
                         {
                             if (recolor.Width != width || recolor.Height != height)
@@ -1408,7 +1420,7 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
                         var (rgba, width, height, codec) = S2ModKit.Adapters.Source2.InPlaceTexture.ReadStored(compiled, normal + "_c");
                         S2ModKit.Adapters.Preview.ShineMath.Apply(rgba, null, shine.Shine, S2ModKit.Adapters.Preview.ShineMath.RoughnessChannel(codec));
                         newNormal = (normal.EndsWith(".vtex", StringComparison.OrdinalIgnoreCase) ? normal[..^".vtex".Length] : normal) + stem + ".vtex";
-                        entries[newNormal + "_c"] = await Task.Run(() => S2ModKit.Adapters.Source2.InPlaceTexture.Write(compiled, normal + "_c", width, height, rgba), cancellationToken).ConfigureAwait(false);
+                        entries[newNormal + "_c"] = await Task.Run(() => S2ModKit.Adapters.Source2.InPlaceTexture.Write(compiled, normal + "_c", width, height, rgba, fastCopy: false, fastBc7: true), cancellationToken).ConfigureAwait(false);
                         copy = S2ModKit.Adapters.Source2.CompiledMaterialEdit.WithTexture(copy, material + "_c", newMaterial, S2ModKit.Adapters.Preview.PreviewSession.NormalRoughnessTexture, newNormal);
                     }
                 }
@@ -1429,12 +1441,10 @@ internal sealed partial class ModCatalog(AppSettings settings, string? managerSt
                     // a white copy of the material's glow mask (its colour texture when it has none) lets the glow cover the whole part
                     var template = textures.GetValueOrDefault("g_tSelfIllumMask") ?? textures.GetValueOrDefault("g_tColor")
                         ?? throw Errors.Unsupported("MATERIAL_LOOK_NO_TEXTURE", $"'{material}' has no texture to make a glow mask from.", "Choose another part.");
-                    var workshop = new S2ModKit.Adapters.Source2.VrfTextureWorkshop();
-                    var decoded = await workshop.DecodeAsync(archives, template, cancellationToken).ConfigureAwait(false);
-                    var white = new byte[decoded.Rgba.Length];
-                    Array.Fill(white, (byte)255);
+                    var compiledMask = ReadFirst(archives, template + "_c")
+                        ?? throw Errors.Input("RECOLOR_TEXTURE_MISSING", $"'{template}_c' is missing from the source archives.", "Open the preview again.");
                     newMask = material[..^".vmat".Length] + stem + "_glowmask.vtex";
-                    entries[newMask + "_c"] = await workshop.CompileAsync(decoded, white, settings.StagingRoot, cancellationToken).ConfigureAwait(false);
+                    entries[newMask + "_c"] = S2ModKit.Adapters.Source2.InPlaceTexture.WhiteMask(compiledMask, template + "_c");
                     finished = S2ModKit.Adapters.Source2.CompiledMaterialLook.Apply(finished, newMaterial + "_c", look.Look, newMask);
                 }
 

@@ -1,6 +1,8 @@
 using BCnEncoder.Encoder;
 using BCnEncoder.Shared;
+using System.Diagnostics.Tracing;
 using S2ModKit.Domain;
+using SkiaSharp;
 using ValveResourceFormat;
 using ValveResourceFormat.ResourceTypes;
 
@@ -15,21 +17,31 @@ namespace S2ModKit.Adapters.Source2;
 /// </summary>
 public static class InPlaceTexture
 {
+    private static readonly Lazy<NativeBc7Encoder?> NativeBc7 = new(() => NativeBc7Encoder.Load(AppContext.BaseDirectory));
+
     /// <param name="logicalPath">The texture's path in the game (<c>..._c</c>), which tells VRF the resource type.</param>
     public static byte[] Write(byte[] compiled, string logicalPath, int width, int height, byte[] rgba) => Write(compiled, logicalPath, width, height, rgba, fastCopy: false);
 
     /// <param name="fastCopy">For a BC7 texture written as a new file of the mod: encode it as BC3 (DXT5) instead, whose blocks have the same
     /// size, and mark the format so: about twenty times faster (2 s instead of 50 s for 4096 x 4096) at a slightly lower colour quality.</param>
-    public static byte[] Write(byte[] compiled, string logicalPath, int width, int height, byte[] rgba, bool fastCopy)
+    public static byte[] Write(byte[] compiled, string logicalPath, int width, int height, byte[] rgba, bool fastCopy, bool fastBc7 = false)
+    {
+        ArgumentNullException.ThrowIfNull(rgba);
+        return WritePixels(compiled, logicalPath, width, height, rgba, fastCopy, fastBc7);
+    }
+
+    /// <summary>Fills every mip of a template with white using one encoded tile for the entire glow mask.</summary>
+    public static byte[] WhiteMask(byte[] compiled, string logicalPath) => WritePixels(compiled, logicalPath, 0, 0, null, false);
+
+    private static byte[] WritePixels(byte[] compiled, string logicalPath, int width, int height, byte[]? rgba, bool fastCopy, bool fastBc7 = false)
     {
         ArgumentNullException.ThrowIfNull(compiled);
-        ArgumentNullException.ThrowIfNull(rgba);
         using var resource = new Resource { FileName = logicalPath };
         resource.Read(new MemoryStream(compiled));
         var texture = resource.DataBlock as Texture ?? throw Errors.Verification("RECOLOR_OUTPUT_NOT_TEXTURE", "The file is not a texture.", "Report the texture.");
         var asBc3 = fastCopy && texture.Format == VTexFormat.BC7;
         var format = asBc3 ? CompressionFormat.Bc3 : Format(texture.Format);
-        if (texture.Width != width || texture.Height != height || rgba.Length != width * height * 4)
+        if (rgba is not null && (width <= 0 || height <= 0 || texture.Width != width || texture.Height != height || rgba.Length != (long)width * height * 4))
         {
             throw Errors.Verification("RECOLOR_PIXELS_SIZE", $"The pixels are {width}x{height}; the texture is {texture.Width}x{texture.Height}.", "Report the texture.");
         }
@@ -47,17 +59,43 @@ public static class InPlaceTexture
         var sizes = Enumerable.Range(0, levels).Select(level => texture.CalculateBufferSizeForMipLevel((uint)level)).ToArray();   // bytes per level, largest first
         var pixelBytes = sizes.Sum();
         var start = compiled.Length - pixelBytes;
-        if (start < texture.Offset + texture.Size)
+        if (pixelBytes <= 0 || start < texture.Offset + texture.Size)
         {
             throw Errors.Unsupported("RECOLOR_TEXTURE_LAYOUT", "The pixel data does not follow the texture's blocks.", "Recolor it with the SDK compiler.");
         }
 
         var encoder = new BcEncoder(format);
+        if (rgba is null)
+        {
+            var white = new byte[4 * 4 * 4];
+            Array.Fill(white, byte.MaxValue);
+            encoder.OutputOptions.GenerateMipMaps = false;
+            encoder.Options.IsParallel = false;
+            var tile = encoder.EncodeToRawBytes(white, 4, 4, PixelFormat.Rgba32)[0];
+            var mask = (byte[])compiled.Clone();
+            var pixels = mask.AsSpan(start);
+            var filled = Math.Min(tile.Length, pixels.Length);
+            tile.AsSpan(0, filled).CopyTo(pixels);
+            while (filled < pixels.Length)
+            {
+                var count = Math.Min(filled, pixels.Length - filled);
+                pixels[..count].CopyTo(pixels[filled..]);
+                filled += count;
+            }
+
+            return mask;
+        }
+
         encoder.OutputOptions.GenerateMipMaps = levels > 1;
         encoder.OutputOptions.MaxMipMapLevel = levels;
-        encoder.OutputOptions.Quality = CompressionQuality.Balanced;
-        encoder.Options.IsParallel = true;
-        var encoded = encoder.EncodeToRawBytes(rgba, width, height, PixelFormat.Rgba32);
+        var useFastBc7 = fastBc7 && format == CompressionFormat.Bc7;
+        encoder.OutputOptions.Quality = asBc3 || useFastBc7 ? CompressionQuality.Fast : CompressionQuality.Balanced;
+        encoder.Options.TaskCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+        encoder.Options.IsParallel = encoder.Options.TaskCount > 1;
+        var native = useFastBc7 ? NativeBc7.Value : null;
+        var encoded = native is null
+            ? encoder.EncodeToRawBytes(rgba, width, height, PixelFormat.Rgba32)
+            : native.EncodeMipChain(rgba, width, height, levels);
         if (encoded.Length < levels || Enumerable.Range(0, levels).Any(level => encoded[level].Length != sizes[level]))
         {
             throw Errors.Verification("RECOLOR_MIP_SIZE", $"The re-encoded levels ({string.Join(", ", encoded.Select(level => level.Length))}) do not match the texture's ({string.Join(", ", sizes)}).",
@@ -84,6 +122,11 @@ public static class InPlaceTexture
             at += sizes[level];
         }
 
+        if (useFastBc7)
+        {
+            Bc7Events.Log.Encoded(native is null ? "managed-fast" : "ispc-avx2", levels);
+        }
+
         return output;
     }
 
@@ -100,6 +143,22 @@ public static class InPlaceTexture
         var texture = resource.DataBlock as Texture ?? throw Errors.Input("RECOLOR_NOT_A_TEXTURE", $"'{logicalPath}' is not a texture.", "Pass a texture (.vtex).");
         using var bitmap = texture.GenerateBitmap(0, Texture.CubemapFace.PositiveX, 0, ValveResourceFormat.TextureDecoders.TextureCodec.None);
         var rgba = new byte[texture.Width * texture.Height * 4];
+        if (bitmap.Width == texture.Width && bitmap.Height == texture.Height)
+        {
+            var info = new SKImageInfo(bitmap.Width, bitmap.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+            using var pixels = bitmap.PeekPixels();
+            unsafe
+            {
+                fixed (byte* target = rgba)
+                {
+                    if (pixels.ReadPixels(info, (IntPtr)target, info.RowBytes, 0, 0))
+                    {
+                        return (rgba, texture.Width, texture.Height, texture.RetrieveCodecFromResourceEditInfo());
+                    }
+                }
+            }
+        }
+
         for (var y = 0; y < texture.Height; y++)
         {
             for (var x = 0; x < texture.Width; x++)
@@ -124,4 +183,13 @@ public static class InPlaceTexture
         VTexFormat.BGRA8888 => CompressionFormat.Bgra,
         _ => throw Errors.Unsupported("RECOLOR_TEXTURE_FORMAT", $"'{format}' textures cannot be rewritten in place.", "Recolor it with the SDK compiler (--resourcecompiler and --sdk-game)."),
     };
+
+    [EventSource(Name = "S2ModKit-BC7")]
+    private sealed class Bc7Events : EventSource
+    {
+        internal static readonly Bc7Events Log = new();
+
+        [Event(1)]
+        public void Encoded(string backend, int mips) => WriteEvent(1, backend, mips);
+    }
 }

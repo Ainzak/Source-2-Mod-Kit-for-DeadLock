@@ -50,6 +50,7 @@ public sealed partial class PreviewSession : IDisposable
     private Framebuffer? main;
     private Framebuffer? display;
     private float time;
+    private bool customResourcesLoaded;
 
     private PreviewSession(PreviewSessionOptions options)
     {
@@ -111,10 +112,13 @@ public sealed partial class PreviewSession : IDisposable
         renderer.Postprocess.State = state;
         Bounds = node.BoundingBox;
 
-        drawOrder = [.. node.RenderableMeshes.SelectMany(mesh => mesh.DrawCalls.Select(draw => (mesh, draw)))];
-        Parts = node.RenderableMeshes
-            .SelectMany(mesh => mesh.DrawCalls.Select(draw => new PreviewPart(mesh.Name, draw.Material.Material.Name, draw.Material.ShaderName, draw.IndexCount)))
-            .ToArray();
+        // VRF enumerates opaque, overlay and blended draws in separate buckets. VertexIdOffset is
+        // assigned before bucketing, in the same source order as the picker, masks and model writer.
+        var meshOrder = model.GetEmbeddedMeshesForLod(0).Select((mesh, index) => (mesh.MeshIndex, index))
+            .ToDictionary(item => item.MeshIndex, item => item.index);
+        drawOrder = [.. node.RenderableMeshes.OrderBy(mesh => meshOrder.GetValueOrDefault(mesh.MeshIndex, int.MaxValue))
+            .SelectMany(mesh => mesh.DrawCalls.OrderBy(draw => draw.VertexIdOffset).Select(draw => (mesh, draw)))];
+        Parts = [.. drawOrder.Select(item => new PreviewPart(item.Mesh.Name, item.Draw.Material.Material.Name, item.Draw.Material.ShaderName, item.Draw.IndexCount))];
         HasMadeLooks = node.RenderableMeshes.SelectMany(mesh => mesh.DrawCalls).Any(draw =>
             draw.Material.Material.Name.Contains("_s2mk_own", StringComparison.OrdinalIgnoreCase)
             && (draw.Material.Material.IntParams.GetValueOrDefault("F_TRANSLUCENT") != 0 || draw.Material.Material.IntParams.GetValueOrDefault("F_SELF_ILLUM") != 0));
@@ -174,6 +178,7 @@ public sealed partial class PreviewSession : IDisposable
         string? key = null;
         if (path.EndsWith(".vnmclip", StringComparison.OrdinalIgnoreCase))
         {
+            customResourcesLoaded |= !node.Animations.ContainsKey(path);
             if (!node.LoadAnimationClip(path))
             {
                 throw Domain.Errors.Input("PREVIEW_CLIP_MISSING", $"Clip '{path}_c' did not load.", "Check the clip path; addon clips must be in an --addon archive.");
@@ -459,6 +464,40 @@ public sealed partial class PreviewSession : IDisposable
         }
 
         packages.Clear();
+    }
+
+    /// <summary>Restores a browsing session before reuse. Sessions with private material copies or
+    /// external overlays are rebuilt because the renderer can retain their resource bindings.</summary>
+    public bool PrepareForCache()
+    {
+        if (customResourcesLoaded || packages.Count == 0 || opacityResources.Count > 0)
+        {
+            return false;
+        }
+
+        ShowEffect(null);
+        ClearPlaced();
+        MarkedPlaced = HighlightPart = -1;
+        foreach (var index in hiddenIndexCounts.Keys.ToArray())
+        {
+            SetPartHidden(index, false);
+        }
+        foreach (var index in partShapes.Keys.ToArray())
+        {
+            SetPartShape(index, null);
+        }
+        foreach (var index in partShine.Keys.ToArray())
+        {
+            SetPartShine(index, null);
+        }
+        ranges.Clear();
+        masks.Clear();
+        if (partColors.Count > 0)
+        {
+            SetPartColors([.. partColors.Keys.Select(index => new KeyValuePair<int, S2ModKit.Application.ColorAdjustment?>(index, null))]);
+        }
+        EnsureTargets(64, 64);
+        return true;
     }
 
     public void Dispose()

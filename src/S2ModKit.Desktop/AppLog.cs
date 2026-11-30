@@ -18,6 +18,7 @@ internal static partial class AppLog
 {
     public const int Keep = 5;
     private const int CrashTextLimit = 48 * 1024;
+    private const string ClosedLine = "Closed";
     private static string? crash;
 
     /// <summary>True when an earlier session ended without closing; its trace is in this session's log.</summary>
@@ -156,7 +157,7 @@ internal static partial class AppLog
         }
 
         crash = null;
-        Info("Closed");
+        Info(ClosedLine);
         try
         {
             _ = Reopen("NUL", "w", StandardStream(2));                          // lets go of the file
@@ -164,7 +165,7 @@ internal static partial class AppLog
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // reported as an unexpected end next time; harmless
+            // the next session can recognize the normal exit from the log
         }
     }
 
@@ -188,9 +189,9 @@ internal static partial class AppLog
             }
 
             var session = "s2modkit-" + Path.GetFileNameWithoutExtension(file)["crash-".Length..] + ".log";
-            if (text.Length == 0 && EndedForUpdate(Path.Combine(folder, session)))
+            if (text.Length == 0 && EndedNormally(Path.Combine(folder, session)))
             {
-                TryDelete(file);                                               // the update's setup ended it: no crash to report
+                TryDelete(file);
                 continue;
             }
 
@@ -211,12 +212,19 @@ internal static partial class AppLog
         return found;
     }
 
-    /// <summary>Whether the session's log ends with the update line (its last few lines, as closing writes little after it).</summary>
-    internal static bool EndedForUpdate(string log)
+    /// <summary>Whether the log confirms a clean close or an update handoff despite the leftover crash file.</summary>
+    private static bool EndedNormally(string log)
     {
         try
         {
-            return File.Exists(log) && File.ReadLines(log).TakeLast(5).Any(line => line.EndsWith(UpdateLine, StringComparison.Ordinal));
+            if (!File.Exists(log))
+            {
+                return false;
+            }
+
+            var tail = File.ReadLines(log).TakeLast(5).ToArray();
+            return tail.LastOrDefault()?.EndsWith(" INFO  " + ClosedLine, StringComparison.Ordinal) == true
+                || tail.Any(line => line.EndsWith(" INFO  " + UpdateLine, StringComparison.Ordinal));
         }
         catch (IOException)
         {

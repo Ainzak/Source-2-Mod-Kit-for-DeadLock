@@ -24,7 +24,7 @@ public sealed record ColorTextureUse(string Mesh, string Material, string Textur
 /// (TextureExtract.ToValveTexture) under its own name.</item>
 /// </list>
 /// </summary>
-public sealed class VrfTextureWorkshop(string? resourceCompiler = null, string? sdkGame = null) : ITextureWorkshop
+public sealed class VrfTextureWorkshop(string? resourceCompiler = null, string? sdkGame = null, bool fastBc7 = false) : ITextureWorkshop
 {
     public Task<DecodedTexture> DecodeAsync(IReadOnlyList<string> archives, string texturePath, CancellationToken cancellationToken = default)
     {
@@ -102,7 +102,7 @@ public sealed class VrfTextureWorkshop(string? resourceCompiler = null, string? 
         {
             return InPlaceTexture.Write(Find([texture.Archive], texture.Path + "_c")?.Bytes
                 ?? throw Errors.Input("RECOLOR_TEXTURE_MISSING", $"'{texture.Path}_c' is no longer in '{texture.Archive}'.", "Run the recolor again."),
-                texture.Path + "_c", texture.Width, texture.Height, rgba);
+                texture.Path + "_c", texture.Width, texture.Height, rgba, fastCopy: false, fastBc7: fastBc7);
         }
 
         var content = Path.Combine(workDirectory, "content", "lab");

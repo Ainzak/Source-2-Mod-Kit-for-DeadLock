@@ -578,6 +578,10 @@ internal sealed partial class PreviewPane
             {
                 AppLog.Error("Added effect preview overlay", exception);
             }
+            if (!ReferenceEquals(archives, shownArchives) || !previewWanted)
+            {
+                return;
+            }
         }
 
         AppLog.Info($"Added effects in the preview: {list.Length} ({string.Join(", ", list.Select(effect => System.IO.Path.GetFileNameWithoutExtension(effect.Effect) + "@" + (effect.Bone ?? "origin")))}); prepared files: {prepared?.Length ?? 0} bytes");

@@ -3,6 +3,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.VisualTree;
 using S2ModKit.Adapters.Preview;
 using S2ModKit.Application;
 
@@ -87,6 +89,18 @@ internal sealed partial class PreviewPane : UserControl
     private readonly Button buildEdited = new() { Content = "Build edited mod", IsEnabled = false };
     private IReadOnlyList<PartRow> parts = [];
     private PartRow? selected;
+    private readonly List<PartRow> selection = [];
+    private readonly CheckBox multiPick = new() { Content = "Select multiple parts" };
+    private readonly StackPanel selectedRows = new() { MaxWidth = 220 };
+    private readonly ScrollViewer selectedPanel = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Left,
+        VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(8, 54, 0, 0),
+        MaxHeight = 220,
+        Background = AppTheme.Side,
+        IsVisible = false,
+    };
     private bool selecting;
     private Point pressedAt;
 
@@ -105,7 +119,7 @@ internal sealed partial class PreviewPane : UserControl
     private readonly CheckBox paint = new() { Content = "Paint a colour" };
     private readonly ColorPicker paintColor = new();
     private readonly Slider paintStrength = new() { Minimum = 0, Maximum = 1, Value = 1 };
-    private readonly Avalonia.Threading.DispatcherTimer colorDelay = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly Avalonia.Threading.DispatcherTimer colorDelay = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private bool settingSliders;
     private bool sampling;
     private readonly CheckBox onlyLike = new() { Content = "Only colours like" };
@@ -155,6 +169,7 @@ internal sealed partial class PreviewPane : UserControl
     {
         this.settings = settings;
         preview.MaxFps = settings.PreviewFps;
+        preview.CacheModels = settings.CacheModels;
         var top = Row(new TextBlock { Text = "Show", VerticalAlignment = VerticalAlignment.Center }, compare, model, withLoaded);
         var anim = Row(filter, animations, play, timeline, timeText);
         var cameras = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(8), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
@@ -167,13 +182,10 @@ internal sealed partial class PreviewPane : UserControl
         view.Children.Add(preview);
         view.Children.Add(overlay);
         view.Children.Add(loadPreview);
-        loadPreview.Click += (_, _) =>
-        {
-            previewWanted = true;
-            loadPreview.IsVisible = false;
-            Reopen();
-        };
+        loadPreview.Click += (_, _) => LoadPreview();
         view.Children.Add(cameras);
+        selectedPanel.Content = selectedRows;
+        view.Children.Add(selectedPanel);
         view.Children.Add(abilityBar);
         view.Children.Add(stats);
         view.Children.Add(gameNote);
@@ -220,51 +232,54 @@ internal sealed partial class PreviewPane : UserControl
 
         partList.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<PartRow>((row, _) => row is null ? new StackPanel() : PartItem(row));   // null while a recycled row is cleared
         partPicker.ItemTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<PartRow>((row, _) =>
-        {
-            var text = new TextBlock { Text = row is null ? string.Empty : $"{row.Label}. {row.Name}", Background = Brushes.Transparent };
-            if (row is not null)
-            {
-                text.PointerEntered += (_, _) => preview.Highlight = partPicker.IsDropDownOpen && !ReferenceEquals(selected, row) ? row.Index : -1;   // hovering a dropdown item shows that part
-                text.PointerExited += (_, _) => preview.Highlight = -1;
-            }
-
-            return text;
-        });
+            new TextBlock { Text = row is null ? string.Empty : $"{row.Label}. {row.Name}" });
+        PulseOnRowHover<ListBoxItem>(partList);
+        PulseOnRowHover<ComboBoxItem>(partPicker);
         partPicker.DropDownClosed += (_, _) => preview.Highlight = -1;
-        partList.SelectionChanged += (_, _) => SelectPart(partList.SelectedItem as PartRow);
-        partPicker.SelectionChanged += (_, _) => SelectPart(partPicker.SelectedItem as PartRow);
+        partList.SelectionChanged += (_, _) => SelectPart(partList.SelectedItem as PartRow, multiPick.IsChecked == true);
+        partPicker.SelectionChanged += (_, _) => SelectPart(partPicker.SelectedItem as PartRow, multiPick.IsChecked == true);
         shine.PropertyChanged += (_, e) =>
         {
-            if (e.Property == RangeBase.ValueProperty && !settingSliders && selected is { } row)
+            if (e.Property == RangeBase.ValueProperty && !settingSliders)
             {
-                if (shine.Value > 0.005)
+                foreach (var row in selection.Where(part => preview.Session?.PartNormalTexture(part.Index) is not null))
                 {
-                    preview.PartShines[row.Index] = (float)shine.Value;
-                }
-                else
-                {
-                    preview.PartShines.Remove(row.Index);
+                    if (shine.Value > 0.005)
+                    {
+                        preview.PartShines[row.Index] = (float)shine.Value;
+                    }
+                    else
+                    {
+                        preview.PartShines.Remove(row.Index);
+                    }
+
+                    preview.RequestPartShine(row.Index, shine.Value > 0.005 ? (float)shine.Value : null);
+
                 }
 
-                preview.RequestPartShine(row.Index, shine.Value > 0.005 ? (float)shine.Value : null);
                 UpdateSummary();
             }
         };
         seeThrough.PropertyChanged += (_, e) =>
         {
-            if (e.Property == RangeBase.ValueProperty && !settingSliders && selected is { } row)
+            if (e.Property == RangeBase.ValueProperty && !settingSliders)
             {
-                if (seeThrough.Value > 0.005)
+                foreach (var row in selection.Where(part => preview.Session?.PartColorTexture(part.Index) is not null))
                 {
-                    preview.PartSeeThrough[row.Index] = (float)seeThrough.Value;
-                }
-                else
-                {
-                    preview.PartSeeThrough.Remove(row.Index);
+                    if (seeThrough.Value > 0.005)
+                    {
+                        preview.PartSeeThrough[row.Index] = (float)seeThrough.Value;
+                    }
+                    else
+                    {
+                        preview.PartSeeThrough.Remove(row.Index);
+                    }
+
+
+                    _ = ShowSeeThroughAsync(row.Index, (float)seeThrough.Value);
                 }
 
                 UpdateSummary();
-                _ = ShowSeeThroughAsync(row.Index, (float)seeThrough.Value);
             }
         };
         foreach (var slider in new[] { hue, saturation, brightness, paintStrength })
@@ -273,8 +288,7 @@ internal sealed partial class PreviewPane : UserControl
             {
                 if (e.Property == RangeBase.ValueProperty && !settingSliders)
                 {
-                    colorDelay.Stop();
-                    colorDelay.Start();                                     // apply when the slider rests
+                    colorDelay.Start();                                     // consume the latest value on the next tick, even during a drag
                 }
             };
         }
@@ -285,7 +299,6 @@ internal sealed partial class PreviewPane : UserControl
             if (!settingSliders)
             {
                 paint.IsChecked = true;                                     // choosing a colour means painting with it
-                colorDelay.Stop();
                 colorDelay.Start();
             }
         };
@@ -360,6 +373,7 @@ internal sealed partial class PreviewPane : UserControl
         };
         buildEdited.Click += (_, _) =>
         {
+            FlushPartEdits();
             if (model.SelectedItem is string modelPath && CanBuild)
             {
                 BuildRequested?.Invoke(compare.SelectedIndex == 0 ? mod : null, modelPath, preview.Hidden.ToHashSet(),
@@ -379,6 +393,11 @@ internal sealed partial class PreviewPane : UserControl
         view.AddHandler(PointerReleasedEvent, (_, e) =>
         {
             preview.EndDrag();
+            if (e.Source is Control source && (source == selectedPanel || selectedPanel.IsVisualAncestorOf(source)))
+            {
+                return;
+            }
+
             var at = e.GetPosition(view);
             var click = e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left && Math.Abs(at.X - pressedAt.X) + Math.Abs(at.Y - pressedAt.Y) < 4;
             if (click && sampling)
@@ -391,8 +410,15 @@ internal sealed partial class PreviewPane : UserControl
                         return;
                     }
 
-                    ranges[hit.Part] = (hit.Color, (float)tolerance.Value);
-                    SelectPart(parts.FirstOrDefault(part => part.Index == hit.Part));
+                    if (selection.Count <= 1)
+                    {
+                        SelectPart(parts.FirstOrDefault(part => part.Index == hit.Part));
+                    }
+
+                    foreach (var target in selection)
+                    {
+                        ranges[target.Index] = (hit.Color, (float)tolerance.Value);
+                    }
                     settingSliders = true;
                     onlyLike.IsChecked = true;
                     settingSliders = false;
@@ -405,9 +431,10 @@ internal sealed partial class PreviewPane : UserControl
             }
             else if (click)
             {
-                preview.RequestPick(at, picked => SelectPart(picked is { } index ? parts.FirstOrDefault(part => part.Index == index) : null));   // a click, not a drag
+                var toggle = multiPick.IsChecked == true || e.KeyModifiers.HasFlag(Avalonia.Input.KeyModifiers.Control);
+                preview.RequestPick(at, picked => SelectPart(picked is { } index ? parts.FirstOrDefault(part => part.Index == index) : null, toggle));   // a click, not a drag
             }
-        }, Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, true);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel, true);
         view.AddHandler(PointerWheelChangedEvent, (_, e) => preview.Zoom(e.Delta.Y),
             Avalonia.Interactivity.RoutingStrategies.Tunnel | Avalonia.Interactivity.RoutingStrategies.Bubble, true);
 
@@ -558,6 +585,9 @@ internal sealed partial class PreviewPane : UserControl
     /// <summary>Shows <paramref name="entry"/> (null: vanilla <paramref name="vanillaModel"/>); others on the same model can be compared.</summary>
     public void Show(ModEntry? entry, IReadOnlyList<ModEntry> all, string? vanillaModel = null)
     {
+        colorDelay.Stop();
+        shapeDelay.Stop();
+        SelectPart(null);
         mod = entry;
         installed = all;
         updating = true;
@@ -576,7 +606,7 @@ internal sealed partial class PreviewPane : UserControl
         }
 
         CloseEffectsWindow();
-        _ = preview.CloseAsync();                                           // the previous model: its archives are let go at once
+        preview.Suspend();
         effectGroups = [];
         effectsView = null;
         if (effectsTab.IsChecked == true)
@@ -602,6 +632,8 @@ internal sealed partial class PreviewPane : UserControl
                 new Hint("Picking a part", "Hover a part in the list to highlight it on the model; click the model to pick the part under the pointer."),
             },
         });
+        picked.Children.Add(Wrap(multiPick, Button("Select all", SelectAllParts)));
+        ToolTip.SetTip(multiPick, "Toggle parts by clicking them. Ctrl-click also toggles a part in the preview.");
         tools.Children.Add(picked);
 
         var tabs = new UniformGrid { Columns = 4, Margin = new Thickness(10, 0, 10, 6) };
@@ -628,20 +660,20 @@ internal sealed partial class PreviewPane : UserControl
         // colour
         colorPanel.Children.Add(colorTitle);
         colorPanel.Children.Add(Fold("colour.adjust", Heading("Hue and brightness"),
-            Labelled("Hue shift", hue), Labelled("Saturation", saturation), Labelled("Brightness", brightness)));
+            Labelled("Hue shift (°)", hue), Labelled("Saturation", saturation), Labelled("Brightness", brightness)));
         colorPanel.Children.Add(Fold("colour.paint", Heading("Paint a colour"),
             paint, paintColor, Labelled("Strength", paintStrength), Wrap(onlyLike, sampleSwatch, pickColor), Labelled("Tolerance", tolerance)));
         colorPanel.Children.Add(Fold("colour.surface", Heading("Shine, see-through and glow"),
-            [Labelled("Shine", shine, "0%", shineHint), Labelled("See-through (WIP)", seeThrough, "0%", seeThroughHint), seeThroughNote, .. LookRows()]));
+            [Labelled("Shine (%)", shine, 100, shineHint), Labelled("See-through (WIP) (%)", seeThrough, 100, seeThroughHint), seeThroughNote, .. LookRows()]));
         colorPanel.Children.Add(Wrap(Button("Reset colour", ResetColor)));
 
         // shape
         shapeControls.Children.Add(Fold("shape.size", Heading("Size"),
-            keepProportions, Labelled("Width", size[0], "0.00x"), Labelled("Height", size[1], "0.00x"), Labelled("Depth", size[2], "0.00x")));
+            keepProportions, Labelled("Width (×)", size[0]), Labelled("Height (×)", size[1]), Labelled("Depth (×)", size[2])));
         shapeControls.Children.Add(Fold("shape.position", Heading("Position"),
-            Labelled("Left/right", move[0], "+0;-0;0"), Labelled("Up/down", move[1], "+0;-0;0"), Labelled("Fwd/back", move[2], "+0;-0;0")));
+            Labelled("Left/right", move[0]), Labelled("Up/down", move[1]), Labelled("Fwd/back", move[2])));
         shapeControls.Children.Add(Fold("shape.rotation", Heading("Rotation"),
-            Labelled("Tilt", turn[0], "+0°;-0°;0°"), Labelled("Turn", turn[1], "+0°;-0°;0°"), Labelled("Roll", turn[2], "+0°;-0°;0°"),
+            Labelled("Tilt (°)", turn[0]), Labelled("Turn (°)", turn[1]), Labelled("Roll (°)", turn[2]),
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 6, 0, 0), Children = { new TextBlock { Text = "Around", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center }, pivot } }));
         shapeControls.Children.Add(Wrap(Button("Reset shape", ResetShape)));
         return tools;
@@ -708,6 +740,13 @@ internal sealed partial class PreviewPane : UserControl
         }
     }
 
+    public void LoadPreview()
+    {
+        previewWanted = true;
+        loadPreview.IsVisible = false;
+        Reopen();
+    }
+
     private void Reopen()
     {
         if (updating || model.SelectedItem is not string modelPath || !previewWanted)
@@ -715,6 +754,9 @@ internal sealed partial class PreviewPane : UserControl
             return;
         }
 
+        colorDelay.Stop();
+        shapeDelay.Stop();
+        SelectPart(null);
         madeLooks = false;                                                  // until the next model opens
         ShowGameNote();
 
@@ -854,13 +896,57 @@ internal sealed partial class PreviewPane : UserControl
     }
 
     /// <summary>Makes <paramref name="row"/> the picked part everywhere (picker, list, colour and shape tools).</summary>
-    private void SelectPart(PartRow? row)
+    private void SelectPart(PartRow? row, bool toggle = false)
     {
         if (selecting)
         {
             return;
         }
 
+        if (toggle && row is null)
+        {
+            return;
+        }
+
+        FlushPartEdits();
+        if (!toggle)
+        {
+            selection.Clear();
+        }
+
+        if (row is not null && !selection.Remove(row))
+        {
+            selection.Add(row);
+        }
+
+        UpdatePartSelection();
+    }
+
+    private void SelectAllParts()
+    {
+        if (preview.Session is null || parts.Count == 0)
+        {
+            return;
+        }
+
+        FlushPartEdits();
+        selection.Clear();
+        selection.AddRange(parts.Where(part => part.Piece is null));
+        multiPick.IsChecked = true;
+        UpdatePartSelection();
+    }
+
+    private void UpdatePartSelection()
+    {
+        var row = selection.LastOrDefault();
+        selectedRows.Children.Clear();
+        foreach (var part in selection)
+        {
+            var label = new TextBlock { Text = $"{part.Label}. {part.Name}", TextWrapping = TextWrapping.Wrap, Background = Brushes.Transparent };
+            PulseOnHover(label, part);
+            selectedRows.Children.Add(label);
+        }
+        selectedPanel.IsVisible = selection.Count > 0;
         selecting = true;
         selected = row;
         partPicker.SelectedItem = row;
@@ -871,7 +957,10 @@ internal sealed partial class PreviewPane : UserControl
         }
 
         selecting = false;
-        preview.Highlight = -1;                                             // the picked part shows its real colours and shape
+        if (row is null)
+        {
+            preview.Highlight = -1;
+        }
         ShowColor();
         ShowShape();
         UpdateSummary();
@@ -899,9 +988,53 @@ internal sealed partial class PreviewPane : UserControl
                 },
             },
         };
-        item.PointerEntered += (_, _) => preview.Highlight = ReferenceEquals(selected, row) ? -1 : row.Index;   // never over the picked part
-        item.PointerExited += (_, _) => preview.Highlight = -1;
         return item;
+    }
+
+    private void PulseOnRowHover<T>(ItemsControl list) where T : ContentControl
+    {
+        // The container owns the padding and indentation outside the item template.
+        list.Styles.Add(new Style(x => x.OfType<T>()) { Setters = { new Setter(BackgroundProperty, Brushes.Transparent) } });
+        T? hovered = null;
+        void Enter(object? sender, Avalonia.Input.PointerEventArgs e)
+        {
+            if (sender is T { Content: PartRow row } container)
+            {
+                hovered = container;
+                preview.Highlight = row.Index;
+            }
+        }
+
+        void Leave(object? sender, Avalonia.Input.PointerEventArgs e)
+        {
+            if (ReferenceEquals(hovered, sender))
+            {
+                hovered = null;
+                preview.Highlight = -1;
+            }
+        }
+
+        list.ContainerPrepared += (_, e) =>
+        {
+            e.Container.PointerEntered += Enter;
+            e.Container.PointerExited += Leave;
+        };
+        list.ContainerClearing += (_, e) =>
+        {
+            e.Container.PointerEntered -= Enter;
+            e.Container.PointerExited -= Leave;
+            if (ReferenceEquals(hovered, e.Container))
+            {
+                hovered = null;
+                preview.Highlight = -1;
+            }
+        };
+    }
+
+    private void PulseOnHover(Control item, PartRow row)
+    {
+        item.PointerEntered += (_, _) => preview.Highlight = row.Index;
+        item.PointerExited += (_, _) => preview.Highlight = -1;
     }
 
     private void SetHidden(IEnumerable<int> indices, bool hidden)
@@ -974,18 +1107,18 @@ internal sealed partial class PreviewPane : UserControl
 
     private void ShowColor()
     {
-        if (selected is not { } row || preview.Session?.PartColorTexture(row.Index) is not { } texture)
+        if (selected is not { } row || preview.Session?.PartColorTexture(row.Index) is not { } texture || selection.Any(part => preview.Session.PartColorTexture(part.Index) is null))
         {
             colorPanel.IsVisible = false;
             colorHint.IsVisible = true;
-            colorHint.Text = selected is null ? "Pick a part to recolor it." : "This part has no colour texture to recolor.";
+            colorHint.Text = selected is null ? "Pick a part to recolor it." : "A selected part has no colour texture to recolor.";
             return;
         }
 
         colorPanel.IsVisible = true;
         colorHint.IsVisible = false;
         preview.PrepareColor(row.Index);                                    // unpack its texture now, not on the first colour change
-        colorTitle.Text = $"Colour of part {row.Label} ({texture[(texture.LastIndexOf('/') + 1)..]})";
+        colorTitle.Text = selection.Count > 1 ? $"Colour of {selection.Count} selected parts" : $"Colour of part {row.Label} ({texture[(texture.LastIndexOf('/') + 1)..]})";
         var change = preview.PartColors.GetValueOrDefault(row.Index) ?? new ColorAdjustment();
         settingSliders = true;
         hue.Value = change.HueShiftDegrees;
@@ -1018,9 +1151,35 @@ internal sealed partial class PreviewPane : UserControl
         settingSliders = false;
     }
 
+    private void FlushPartEdits()
+    {
+        if (colorDelay.IsEnabled)
+        {
+            colorDelay.Stop();
+            ApplyColor();
+        }
+
+        if (shapeDelay.IsEnabled)
+        {
+            shapeDelay.Stop();
+            ApplyShape();
+        }
+    }
+
     private void ApplyColor()
     {
-        if (selected is not { } row)
+        var previous = selected is null ? new ColorAdjustment() : preview.PartColors.GetValueOrDefault(selected.Index) ?? new ColorAdjustment();
+        foreach (var part in selection)
+        {
+            ApplyColor(part, previous);
+        }
+
+        UpdateSummary();
+    }
+
+    private void ApplyColor(PartRow row, ColorAdjustment previous)
+    {
+        if (preview.Session?.PartColorTexture(row.Index) is null)
         {
             return;
         }
@@ -1030,6 +1189,20 @@ internal sealed partial class PreviewPane : UserControl
             Colorize: paint.IsChecked == true ? new RgbColor(color.R / 255f, color.G / 255f, color.B / 255f) : null,
             ColorizeStrength: (float)paintStrength.Value,
             ColorizeLightness: paint.IsChecked == true);                  // painting black or white works too
+        if (row != selected)
+        {
+            var current = preview.PartColors.GetValueOrDefault(row.Index) ?? new ColorAdjustment();
+            change = current with
+            {
+                HueShiftDegrees = change.HueShiftDegrees == previous.HueShiftDegrees ? current.HueShiftDegrees : change.HueShiftDegrees,
+                Saturation = change.Saturation == previous.Saturation ? current.Saturation : change.Saturation,
+                Brightness = change.Brightness == previous.Brightness ? current.Brightness : change.Brightness,
+                Colorize = change.Colorize == previous.Colorize ? current.Colorize : change.Colorize,
+                ColorizeLightness = change.Colorize == previous.Colorize ? current.ColorizeLightness : change.ColorizeLightness,
+                ColorizeStrength = change.ColorizeStrength == previous.ColorizeStrength ? current.ColorizeStrength : change.ColorizeStrength,
+            };
+        }
+
         var unchanged = change == new ColorAdjustment();
         if (unchanged)
         {
@@ -1041,7 +1214,6 @@ internal sealed partial class PreviewPane : UserControl
         }
 
         preview.RequestPartColor(row.Index, unchanged ? null : change);
-        UpdateSummary();
     }
 
     private void ApplyRange()
@@ -1051,14 +1223,18 @@ internal sealed partial class PreviewPane : UserControl
             return;
         }
 
-        ranges[row.Index] = (range.Target, (float)tolerance.Value);
+        foreach (var target in selection)
+        {
+            ranges[target.Index] = (range.Target, (float)tolerance.Value);
+            preview.RequestColorRange(target.Index, onlyLike.IsChecked == true ? range.Target : null, (float)tolerance.Value);
+        }
         sampleSwatch.Background = new SolidColorBrush(Color.FromRgb((byte)(range.Target.R * 255), (byte)(range.Target.G * 255), (byte)(range.Target.B * 255)));
-        preview.RequestColorRange(row.Index, onlyLike.IsChecked == true ? range.Target : null, (float)tolerance.Value);
+
     }
 
     private void ResetColor()
     {
-        if (selected is { } row)
+        foreach (var row in selection)
         {
             preview.PartShines.Remove(row.Index);
             preview.PartLooks.Remove(row.Index);
@@ -1067,9 +1243,10 @@ internal sealed partial class PreviewPane : UserControl
             ranges.Remove(row.Index);
             preview.RequestColorRange(row.Index, null, 0);
             preview.RequestPartColor(row.Index, null);
-            ShowColor();
-            UpdateSummary();
         }
+
+        ShowColor();
+        UpdateSummary();
     }
 
     /// <summary>Shows what the picked part allows (from the CLI's checked operations and the preview) and its current shape.</summary>
@@ -1084,6 +1261,18 @@ internal sealed partial class PreviewPane : UserControl
             : previewRefusal is not null ? (previewRefusal, Warn)
             : level == ShapeLevel.Full ? ("✓ " + capability!.Reason, Good)
             : (capability?.Reason ?? "This part cannot be reshaped.", Warn);
+        foreach (var other in selection.Where(part => part != selected))
+        {
+            var refusal = other.Piece is not null ? "Select the whole part to reshape it." : previewRefusals.GetValueOrDefault(other.Index) ?? preview.Session?.PartShapeRefusal(other.Index);
+            var otherCapability = CapabilityOf(other);
+            var allowed = refusal is null ? otherCapability?.Level ?? ShapeLevel.None : ShapeLevel.None;
+            if (allowed < level)
+            {
+                level = allowed;
+                (shapeStatus.Text, shapeStatus.Foreground) = ($"{other.Label}. {refusal ?? otherCapability?.Reason ?? modelRefusal}", Warn);
+            }
+        }
+
         shapeControls.IsEnabled = level != ShapeLevel.None;
         keepProportions.IsEnabled = level == ShapeLevel.Full;
         if (level is ShapeLevel.EvenSize or ShapeLevel.EvenSizeAndMove)
@@ -1147,7 +1336,30 @@ internal sealed partial class PreviewPane : UserControl
             new System.Numerics.Vector3((float)turn[2].Value, (float)turn[0].Value, (float)turn[1].Value),
             new System.Numerics.Vector3((float)move[2].Value, (float)move[0].Value, (float)move[1].Value),
             (ShapePivot)Math.Max(0, pivot.SelectedIndex));
-        var index = row.Index;
+        if (!shapeControls.IsEnabled)
+        {
+            return;
+        }
+
+        var previous = preview.PartShapes.GetValueOrDefault(row.Index) ?? PartShape.Identity;
+        foreach (var part in selection)
+        {
+            var current = preview.PartShapes.GetValueOrDefault(part.Index) ?? PartShape.Identity;
+            WriteShape(part.Index, new PartShape(
+                MergeAxes(current.Scale, previous.Scale, shape.Scale),
+                MergeAxes(current.RotationDegrees, previous.RotationDegrees, shape.RotationDegrees),
+                MergeAxes(current.Move, previous.Move, shape.Move),
+                previous.Pivot == shape.Pivot ? current.Pivot : shape.Pivot));
+        }
+
+        UpdateSummary();
+    }
+
+    private static System.Numerics.Vector3 MergeAxes(System.Numerics.Vector3 current, System.Numerics.Vector3 previous, System.Numerics.Vector3 next) =>
+        new(previous.X == next.X ? current.X : next.X, previous.Y == next.Y ? current.Y : next.Y, previous.Z == next.Z ? current.Z : next.Z);
+
+    private void WriteShape(int index, PartShape shape)
+    {
         if (shape.IsIdentity)
         {
             preview.PartShapes.Remove(index);
@@ -1173,13 +1385,17 @@ internal sealed partial class PreviewPane : UserControl
 
     private void ResetShape()
     {
-        if (selected is { } row)
+        foreach (var row in selection)
         {
             preview.PartShapes.Remove(row.Index);
-            preview.RequestPartShape(row.Index, null);
-            ShowShape();
-            UpdateSummary();
+            if (row.Piece is null)
+            {
+                preview.RequestPartShape(row.Index, null);
+            }
         }
+
+        ShowShape();
+        UpdateSummary();
     }
 
     private void ToggleSelected()
@@ -1307,31 +1523,74 @@ internal sealed partial class PreviewPane : UserControl
         return row;
     }
 
-    /// <summary>A label and a slider on one line (and its value, when a format is given), to keep the tool column short.</summary>
-    private static Grid Labelled(string label, Slider slider, string? format = null, Hint? hint = null)
+    /// <summary>A slider and an editable value in display units, both using the same range.</summary>
+    private static Grid Labelled(string label, Slider slider, double factor = 1, Hint? hint = null)
     {
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("150,*,48"), Margin = new Thickness(0, -4) };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("140,*,64"), Margin = new Thickness(0, 1) };
         var text = new TextBlock { Text = label, Foreground = Muted, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(hint is null ? text : Hint.Beside(text, hint));
         Detach(slider);
         Grid.SetColumn(slider, 1);
         row.Children.Add(slider);
-        if (format is not null)
+        var input = new TextBox
         {
-            var value = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
-            void Show() => value.Text = slider.Value.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
-            Show();
-            slider.PropertyChanged += (_, e) =>
+            FontSize = 13,
+            Width = 60,
+            MinHeight = 0,
+            Height = 24,
+            Padding = new Thickness(4, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        ToolTip.SetTip(input, FormattableString.Invariant($"{slider.Minimum * factor:g} to {slider.Maximum * factor:g}. Enter to apply, Esc to cancel."));
+        string Display() => (slider.Value * factor).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        Avalonia.Automation.AutomationProperties.SetName(input, label);
+        void Commit()
+        {
+            if (slider.IsEffectivelyEnabled && input.Text != Display() && double.TryParse(input.Text?.Replace(',', '.'),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var entered) && double.IsFinite(entered))
             {
-                if (e.Property == RangeBase.ValueProperty)
-                {
-                    Show();
-                }
-            };
-            Grid.SetColumn(value, 2);
-            row.Children.Add(value);
+                slider.Value = Math.Clamp(entered / factor, slider.Minimum, slider.Maximum);
+            }
+
+            input.Text = Display();
         }
 
+        input.Text = Display();
+        input.IsEnabled = slider.IsEnabled;
+        input.GotFocus += (_, _) => input.SelectAll();
+        input.LostFocus += (_, _) => Commit();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key is Avalonia.Input.Key.Enter or Avalonia.Input.Key.Escape)
+            {
+                if (e.Key == Avalonia.Input.Key.Enter)
+                {
+                    Commit();
+                }
+                else
+                {
+                    input.Text = Display();
+                }
+
+                input.SelectAll();
+                e.Handled = true;
+            }
+        };
+        slider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == RangeBase.ValueProperty)
+            {
+                input.Text = Display();
+            }
+            else if (e.Property == IsEnabledProperty)
+            {
+                input.IsEnabled = slider.IsEnabled;
+            }
+        };
+        Grid.SetColumn(input, 2);
+        row.Children.Add(input);
         return row;
     }
 

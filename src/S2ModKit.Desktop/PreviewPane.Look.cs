@@ -36,11 +36,11 @@ internal sealed partial class PreviewPane
     /// <summary>The glow controls for the "Shine, see-through and glow" fold.</summary>
     private Control[] LookRows()
     {
-        pulseAmountRow = Labelled("Pulse amount", glowPulseAmount, "0\\%");
+        pulseAmountRow = Labelled("Pulse amount (%)", glowPulseAmount);
         glowControls.Children.Add(PresetRows());
         glowControls.Children.Add(glowColor);
-        glowControls.Children.Add(Labelled("Strength", glowStrength, "0.00"));
-        glowControls.Children.Add(Labelled("Pulse speed", glowPulseSpeed, "0.0;;off"));
+        glowControls.Children.Add(Labelled("Strength", glowStrength));
+        glowControls.Children.Add(Labelled("Pulse speed", glowPulseSpeed));
         glowControls.Children.Add(pulseAmountRow);
         glowControls.Children.Add(glowEdges);
 
@@ -224,18 +224,21 @@ internal sealed partial class PreviewPane
     private void ApplyLook()
     {
         ShowLookRows();
-        if (settingSliders || selected is not { } row)
+        if (settingSliders || selected is null)
         {
             return;
         }
 
-        if (glowOn.IsChecked != true)
+        foreach (var row in selection)
         {
-            preview.PartLooks.Remove(row.Index);
-        }
-        else
-        {
-            preview.PartLooks[row.Index] = CurrentLook();
+            if (glowOn.IsChecked == true)
+            {
+                preview.PartLooks[row.Index] = CurrentLook();
+            }
+            else
+            {
+                preview.PartLooks.Remove(row.Index);
+            }
         }
 
         UpdateSummary();

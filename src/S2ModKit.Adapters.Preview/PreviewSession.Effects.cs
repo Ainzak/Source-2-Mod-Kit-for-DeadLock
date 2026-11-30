@@ -44,6 +44,7 @@ public sealed partial class PreviewSession
         }
 
         overlayStream = new MemoryStream(vpk, writable: false);
+        customResourcesLoaded = true;
         overlay = new Package();
         overlay.SetFileName("s2modkit-effect-preview_dir.vpk");
         overlay.Read(overlayStream);

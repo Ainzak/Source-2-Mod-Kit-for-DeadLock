@@ -96,6 +96,34 @@ public sealed class AppLogTests
         }
     }
 
+    [Theory]
+    [InlineData("14:02:32.703 INFO  Closed\n", "", false)]
+    [InlineData("14:02:32.703 INFO  Closed\n", "Stack overflow.", true)]
+    [InlineData("14:02:32.703 SHOWN Closed\n", "", true)]
+    [InlineData("", "", true)]
+    public void ALeftoverCrashFileWithoutATraceIsIgnoredOnlyAfterANormalExit(string ending, string trace, bool expectedCrash)
+    {
+        var data = Path.Combine(Path.GetTempPath(), "s2mk-log-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var logs = Path.Combine(data, "logs");
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(Path.Combine(logs, "s2modkit-20200101-000000.log"), "14:02:28.416 SHOWN Downloading the update...\n" + ending);
+            var crash = Path.Combine(logs, "crash-20200101-000000.txt");
+            File.WriteAllText(crash, trace);
+
+            AppLog.Start(data, "S2ModKit test start");
+
+            Assert.Equal(expectedCrash, AppLog.PreviousCrash);
+            Assert.Equal(expectedCrash, AppLog.Read().Contains(" CRASH ", StringComparison.Ordinal));
+            Assert.False(File.Exists(crash));
+        }
+        finally
+        {
+            Directory.Delete(data, true);
+        }
+    }
+
     [Fact]
     public void FailedRequestsSayWhatHappened()
     {

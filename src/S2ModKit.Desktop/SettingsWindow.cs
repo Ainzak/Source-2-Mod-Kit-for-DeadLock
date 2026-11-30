@@ -48,6 +48,8 @@ internal sealed class SettingsWindow : Window
         checkOnStart.IsCheckedChanged += (_, _) => actions.Apply(actions.Current() with { CheckUpdates = checkOnStart.IsChecked == true });
         var autoPreview = new CheckBox { Content = "Open the 3D preview automatically when a model mod is picked", IsChecked = settings.PreviewAuto };
         autoPreview.IsCheckedChanged += (_, _) => actions.Apply(actions.Current() with { PreviewAuto = autoPreview.IsChecked == true });
+        var cacheModels = new CheckBox { Content = "Keep the three most recent models in memory for two minutes", IsChecked = settings.CacheModels };
+        cacheModels.IsCheckedChanged += (_, _) => actions.Apply(actions.Current() with { CacheModels = cacheModels.IsChecked == true });
         var speed = new ComboBox { ItemsSource = actions.PreviewSpeeds.Select(fps => $"{fps} fps").ToArray(), MinWidth = 110 };
         speed.SelectedIndex = Math.Max(0, actions.PreviewSpeeds.ToList().IndexOf(settings.PreviewFps));
         speed.SelectionChanged += (_, _) =>
@@ -81,6 +83,7 @@ internal sealed class SettingsWindow : Window
                         Note("Conflicts marked \"Fine, stop warning\" stay hidden until the two mods share more files.")),
                     Group("3D preview",
                         autoPreview,
+                        cacheModels,
                         Row("Frame rate", speed),
                         Note("30 fps uses less GPU while the preview runs.")),
                     Group("Look",

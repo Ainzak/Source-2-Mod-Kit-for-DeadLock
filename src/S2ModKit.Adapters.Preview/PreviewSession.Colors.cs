@@ -116,7 +116,44 @@ public sealed partial class PreviewSession
     }
 
     /// <summary>Recolors part <paramref name="index"/> in the preview (null: back to the original colours).</summary>
-    public void SetPartColor(int index, ColorAdjustment? change)
+    public void SetPartColor(int index, ColorAdjustment? change) => SetPartColor(index, change, refreshTexture: true);
+
+    /// <summary>Applies one frame's paint requests in order. Whole parts sharing a texture need only the last upload.
+    /// A piece samples the current shared colour, so any preceding updates to its texture must already be visible.</summary>
+    public void SetPartColors(IReadOnlyList<KeyValuePair<int, ColorAdjustment?>> changes)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        if (changes.Count == 1)
+        {
+            SetPartColor(changes[0].Key, changes[0].Value);
+            return;
+        }
+
+        var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refresh = new bool[changes.Count];
+        for (var i = changes.Count - 1; i >= 0; i--)
+        {
+            var part = changes[i].Key;
+            if (PartColorTexture(part) is { } path)
+            {
+                if (IsPiece(part))
+                {
+                    pending.Remove(path);
+                }
+                else
+                {
+                    refresh[i] = pending.Add(path);
+                }
+            }
+        }
+
+        for (var i = 0; i < changes.Count; i++)
+        {
+            SetPartColor(changes[i].Key, changes[i].Value, refresh[i]);
+        }
+    }
+
+    private void SetPartColor(int index, ColorAdjustment? change, bool refreshTexture)
     {
         if (PartColorTexture(index) is not { } path)
         {
@@ -138,7 +175,11 @@ public sealed partial class PreviewSession
             return;
         }
 
-        Refresh(path);
+        if (refreshTexture)
+        {
+            Refresh(path);
+        }
+
         ApplyMaterialColours(index, change);
     }
 
@@ -221,7 +262,7 @@ public sealed partial class PreviewSession
             return;
         }
 
-        var rgba = (byte[])source.PreviewRgba.Clone();                      // the live preview works at most 2048 wide: big textures stay responsive
+        var rgba = (byte[])source.PreviewRgba.Clone();
         foreach (var part in changed)
         {
             RecolorMath.Apply(rgba, ColourMask(part, source.PreviewWidth, source.PreviewHeight), partColors[part]);
@@ -313,7 +354,7 @@ public sealed partial class PreviewSession
         return decoded;
     }
 
-    /// <summary>Decodes a compressed texture to RGBA8 and its preview copy (at most 2048 wide); no OpenGL, safe on a worker thread.</summary>
+    /// <summary>Decodes full-resolution RGBA8 for sampling and building, and a smaller copy for interactive edits.</summary>
     private static Pixels? Unpack(Texture texture)
     {
         using var bitmap = texture.GenerateBitmap();
@@ -331,7 +372,7 @@ public sealed partial class PreviewSession
         }
 
         var (preview, previewWidth, previewHeight) = (rgba, bitmap.Width, bitmap.Height);
-        while (previewWidth > 2048 || previewHeight > 2048)
+        while (previewWidth > 1024 || previewHeight > 1024)
         {
             (preview, previewWidth, previewHeight) = Half(preview, previewWidth, previewHeight);
         }

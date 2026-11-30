@@ -48,6 +48,7 @@ internal sealed partial class MainWindow : Window
     private readonly SelectableTextBlock title = new() { FontSize = 20, FontWeight = FontWeight.SemiBold };
     private readonly SelectableTextBlock details = new() { Foreground = Muted };
     private readonly StackPanel actions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly Button modUpdateButton;
     private readonly StackPanel conflictPanel = new() { Spacing = 4, IsVisible = false };
     private readonly StackPanel notices = new() { Spacing = 4 };
     private readonly SelectableTextBlock moreDetails = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap, IsVisible = false };
@@ -83,6 +84,8 @@ internal sealed partial class MainWindow : Window
 
     public MainWindow(AppOptions options)
     {
+        modUpdateButton = Button("Update...", () => SelectedMod is { } mod && updates.TryGetValue(mod.Key, out var update)
+            ? UpdateModAsync(mod, update) : Task.CompletedTask);
         Title = "S2ModKit";
         Icon = new WindowIcon(Avalonia.Platform.AssetLoader.Open(new Uri("avares://S2ModKit/Assets/S2ModKit.ico")));
         Width = 1700;
@@ -256,6 +259,25 @@ internal sealed partial class MainWindow : Window
         if (options.SelfTest is { } prefix)                                  // measurements on a vanilla model, then exit
         {
             var test = new SelfTest(prefix, pane.Control, () => Dispatcher.UIThread.Post(Close));
+            if (Environment.GetEnvironmentVariable("S2MODKIT_SELFTEST_SWITCH_MODEL") is { Length: > 0 } second)
+            {
+                test.SwitchSequence = Environment.GetEnvironmentVariable("S2MODKIT_SELFTEST_THIRD_MODEL") is { Length: > 0 } third
+                    ? [second, third, options.Model, second, third, options.Model]
+                    : [second, options.Model, second, options.Model];
+                test.SwitchModel = (path, release) => Dispatcher.UIThread.Post(async () =>
+                {
+                    if (release)
+                    {
+                        await pane.ReleaseAsync();
+                    }
+                    pane.OpenAutomatically = settings.PreviewAuto;
+                    pane.Show(null, [], path);
+                    if (!pane.OpenAutomatically)
+                    {
+                        Dispatcher.UIThread.Post(pane.LoadPreview);
+                    }
+                });
+            }
             pane.Control.Opened += test.Opened;
             test.Abilities = () => pane.AbilityClips;
             test.Overlay = pane.EffectOverlayFor;
@@ -888,10 +910,8 @@ internal sealed partial class MainWindow : Window
             more.Items.Add(item);
         }
 
-        if (updates.GetValueOrDefault(mod.Key) is { } available)
-        {
-            actions.Children.Add(Button($"Update... (new file {available.Files[0].Added.LocalDateTime:d})", () => UpdateModAsync(mod, available)));
-        }
+        RefreshModUpdateButton();
+        actions.Children.Add(modUpdateButton);
 
         if (doctor.GetValueOrDefault(mod.Key) is { Verdict: DoctorVerdict.Repairable or DoctorVerdict.Updatable } repairable)
         {
@@ -1508,6 +1528,7 @@ internal sealed partial class MainWindow : Window
                 settings.Save();
                 pane.OpenAutomatically = settings.PreviewAuto;
                 pane.Control.MaxFps = settings.PreviewFps;
+                pane.Control.CacheModels = settings.CacheModels;
             },
             () => Report(PickGameAsync),
             () => Report(PickDataAsync),
@@ -1636,6 +1657,16 @@ internal sealed partial class MainWindow : Window
 
     private GameBananaUpdates UpdateStore => new(Path.Combine(settings.Data, "gamebanana-updates.json"));
 
+    private void RefreshModUpdateButton()
+    {
+        var available = SelectedMod is { } mod ? updates.GetValueOrDefault(mod.Key) : null;
+        modUpdateButton.IsVisible = available is not null;
+        if (available is not null)
+        {
+            modUpdateButton.Content = $"Update... (new file {available.Files[0].Added.LocalDateTime:d})";
+        }
+    }
+
     /// <summary>Asks GameBanana for newer files of every installed mod that came from it and shows the badges.</summary>
     private async Task CheckModUpdatesAsync(bool quiet)
     {
@@ -1649,15 +1680,37 @@ internal sealed partial class MainWindow : Window
                     listStatus.Text = text;
                 }
             });
-            updates = await UpdateStore.CheckAsync(gameBanana, mods, SourceRecords.Load(), GameBananaIdOf, progress);
-            if (!quiet || updates.Count > 0)
+            var checkedUpdates = await UpdateStore.CheckAsync(gameBanana, mods, SourceRecords.Load(), GameBananaIdOf, quiet ? null : progress);
+            var badgesChanged = updates.Count != checkedUpdates.Count || updates.Keys.Any(key => !checkedUpdates.ContainsKey(key));
+            updates = checkedUpdates;
+            RefreshModUpdateButton();
+            if (!quiet)
             {
                 listStatus.Text = updates.Count == 0
                     ? "Every mod from GameBanana is up to date."
                     : $"{updates.Count} mod{(updates.Count == 1 ? " has" : "s have")} a newer file on GameBanana: {string.Join(", ", updates.Keys.Select(key => mods.FirstOrDefault(mod => mod.Key == key)?.Name).OfType<string>().Take(6))}. Pick 'New files on GameBanana' in the kind filter to see them.";
             }
 
-            ApplySearch(SelectedMod?.Key);
+            // Refresh badges without opening the selected model again and discarding pending edits.
+            if (!badgesChanged)
+            {
+                return;
+            }
+
+            var selectedBase = list.SelectedItem as BaseRow;
+            folding = true;
+            try
+            {
+                ApplySearch();
+                if (selectedBase is not null)
+                {
+                    list.SelectedItem = rows.OfType<BaseRow>().FirstOrDefault(row => row == selectedBase);
+                }
+            }
+            finally
+            {
+                folding = false;
+            }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException)
         {

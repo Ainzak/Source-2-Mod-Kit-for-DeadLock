@@ -36,6 +36,31 @@ internal sealed class PreviewControl : OpenGlControlBase
     /// <summary>Frames drawn with an open session since the control was created (checks).</summary>
     public long FramesDrawn { get; private set; }
     private PreviewSession? session;
+    private readonly List<(string Key, PreviewSession Session, long Deadline)> cached = [];
+    private readonly List<PreviewSession> expired = [];
+    private const int CacheLifetimeMs = 120_000;
+    private long suspendedDeadline;
+    private string? activeKey;
+    private bool suspended, cacheExpired;
+    private readonly DispatcherTimer cacheTimer = new() { Interval = TimeSpan.FromMinutes(2) };
+    public bool CacheModels
+    {
+        get;
+        set
+        {
+            field = value;
+            if (!value && (cached.Count > 0 || suspended))
+            {
+                ExpireCache();
+            }
+        }
+    }
+
+    public PreviewControl()
+    {
+        cacheTimer.Tick += (_, _) => ExpireCache(false);
+    }
+
     private PreviewSessionOptions? pending;
     private bool loadingFrameShown, closeRequested, clipChanged, panning;
     private Point? drag;
@@ -71,6 +96,7 @@ internal sealed class PreviewControl : OpenGlControlBase
 
     private (Point At, Action<int?> Done)? pick;
     private readonly Dictionary<int, S2ModKit.Application.ColorAdjustment?> colorRequests = [];
+    private readonly List<KeyValuePair<int, S2ModKit.Application.ColorAdjustment?>> readyColors = [];
 
     /// <summary>Recolors a part in the preview at the next frame (null: original colours).</summary>
     public void RequestPartColor(int part, S2ModKit.Application.ColorAdjustment? change) => colorRequests[part] = change;
@@ -168,7 +194,7 @@ internal sealed class PreviewControl : OpenGlControlBase
     public Dictionary<int, S2ModKit.Application.ColorAdjustment> PartColors { get; } = [];
 
     /// <summary>The open session (UI thread: the app renders on it).</summary>
-    public PreviewSession? Session => session;
+    public PreviewSession? Session => suspended ? null : session;
 
     /// <summary>Finds the visible part under <paramref name="at"/> (control coordinates) after the next frame.</summary>
     public void RequestPick(Point at, Action<int?> done) => pick = (at, done);
@@ -187,6 +213,14 @@ internal sealed class PreviewControl : OpenGlControlBase
     /// <summary>Opens (or swaps to) a session on the next frame; the camera, clip and time are kept where possible.</summary>
     public void Open(PreviewSessionOptions options)
     {
+        suspended = false;
+        colorPrepare.Clear();
+        sample = null;
+        pick = null;
+        effectRequest = null;
+        placedRequest = null;
+        pointRequest = null;
+        MarkedPlaced = Highlight = -1;
         Hidden.Clear();
         PartColors.Clear();
         PartShines.Clear();
@@ -203,10 +237,63 @@ internal sealed class PreviewControl : OpenGlControlBase
         RequestNextFrameRendering();
     }
 
+    public void Suspend()
+    {
+        if (!CacheModels)
+        {
+            _ = CloseAsync();
+            return;
+        }
+        pending = null;
+        suspended = true;
+        suspendedDeadline = Environment.TickCount64 + CacheLifetimeMs;
+        if (session is not null || cached.Count > 0)
+        {
+            RestartCacheTimer();
+        }
+        RequestNextFrameRendering();
+    }
+
+    private void RestartCacheTimer()
+    {
+        cacheTimer.Stop();
+        var deadline = suspended && session is not null ? suspendedDeadline : long.MaxValue;
+        if (cached.Count > 0)
+        {
+            deadline = Math.Min(deadline, cached[0].Deadline);
+        }
+        if (deadline != long.MaxValue)
+        {
+            cacheTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, deadline - Environment.TickCount64));
+            cacheTimer.Start();
+        }
+    }
+
+    private void ExpireCache(bool force = true)
+    {
+        while (cached.Count > 0 && (force || cached[0].Deadline <= Environment.TickCount64))
+        {
+            var entry = cached[0];
+            cached.RemoveAt(0);
+            entry.Session.ReleaseFiles();
+            expired.Add(entry.Session);
+        }
+        cacheExpired = true;
+        if (suspended && (force || suspendedDeadline <= Environment.TickCount64))
+        {
+            session?.ReleaseFiles();
+            activeKey = null;
+            suspendedDeadline = long.MaxValue;
+        }
+        RestartCacheTimer();
+        RequestNextFrameRendering(); // GPU resources must be freed with the GL context current
+    }
+
     /// <summary>Disposes the session on the next frame (releasing its archive files) and completes after that.</summary>
     public async Task CloseAsync()
     {
-        if (session is null)                                           // nothing open (the control may not even be shown)
+        cacheTimer.Stop();
+        if (session is null && cached.Count == 0 && expired.Count == 0)
         {
             pending = null;
             return;
@@ -214,13 +301,18 @@ internal sealed class PreviewControl : OpenGlControlBase
 
         pending = null;
         closeRequested = true;
-        closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        closed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = closed;
         RequestNextFrameRendering();
-        if (await Task.WhenAny(closed.Task, Task.Delay(600)).ConfigureAwait(true) != closed.Task)
+        if (await Task.WhenAny(completion.Task, Task.Delay(600)).ConfigureAwait(true) != completion.Task)
         {
             // hidden (another tab) or not drawing: no frame will come; the archives are closed now, the GPU side on the next frame
             session?.ReleaseFiles();
-            closed.TrySetResult();
+            foreach (var entry in cached)
+            {
+                entry.Session.ReleaseFiles();
+            }
+            completion.TrySetResult();
         }
     }
 
@@ -316,8 +408,13 @@ internal sealed class PreviewControl : OpenGlControlBase
 
     protected override void OnOpenGlDeinit(GlInterface gl)
     {
+        cacheTimer.Stop();
+        DropCached();
         session?.Dispose();
         session = null;
+        activeKey = null;
+        closed?.TrySetResult();
+        closed = null;
     }
 
     protected override void OnOpenGlRender(GlInterface gl, int fb)
@@ -329,9 +426,29 @@ internal sealed class PreviewControl : OpenGlControlBase
         if (closeRequested)
         {
             closeRequested = false;
+            DropCached();
             session?.Dispose();
             session = null;
             closed?.TrySetResult();
+            closed = null;
+            activeKey = null;
+        }
+
+        if (cacheExpired)
+        {
+            cacheExpired = false;
+            DisposeExpired();
+            if (suspendedDeadline == long.MaxValue && suspended)
+            {
+                session?.Dispose();
+                session = null;
+            }
+        }
+
+        if (suspended)
+        {
+            ClearTarget(fb);
+            return;
         }
 
         if (pending is not null && !loadingFrameShown)
@@ -494,6 +611,7 @@ internal sealed class PreviewControl : OpenGlControlBase
             shineRequests.Remove(part);
         }
 
+        readyColors.Clear();
         foreach (var (part, change) in colorRequests.ToArray())
         {
             if (part >= 0 && part < session.Parts.Count + session.Pieces.Count && !session.ColorReady(part))
@@ -505,10 +623,15 @@ internal sealed class PreviewControl : OpenGlControlBase
 
             if (part >= 0 && part < session.Parts.Count + session.Pieces.Count)
             {
-                session.SetPartColor(part, change);
+                readyColors.Add(new(part, change));
             }
 
             colorRequests.Remove(part);
+        }
+
+        if (readyColors.Count > 0)
+        {
+            session.SetPartColors(readyColors);
         }
 
         if (waiting)
@@ -595,14 +718,56 @@ internal sealed class PreviewControl : OpenGlControlBase
     private void OpenNow(PreviewSessionOptions options)
     {
         var started = Stopwatch.StartNew();
-        session?.Dispose();
-        session = null;
         try
         {
-            session = PreviewSession.Open(options);
+            var key = CacheModels ? PreviewCacheKey.Create(options) : null;
+            var memory = GC.GetGCMemoryInfo();
+            var lowMemory = memory.HighMemoryLoadThresholdBytes > 0 && memory.MemoryLoadBytes >= memory.HighMemoryLoadThresholdBytes;
+            var canKeep = !lowMemory && key is not null && activeKey is not null && session is not null && session.PrepareForCache();
+            if (!canKeep || key != activeKey)
+            {
+                if (lowMemory || !CacheModels)
+                {
+                    DropCached();
+                }
+                var index = cached.FindIndex(entry => entry.Key == key && entry.Deadline > Environment.TickCount64);
+                PreviewSession? reuse = null;
+                if (index >= 0)
+                {
+                    reuse = cached[index].Session;
+                    cached.RemoveAt(index);
+                }
+
+                if (session is not null)
+                {
+                    if (canKeep)
+                    {
+                        if (cached.Count == 2)
+                        {
+                            cached[0].Session.Dispose();
+                            cached.RemoveAt(0);
+                        }
+                        cached.Add((activeKey!, session, Environment.TickCount64 + CacheLifetimeMs));
+                        RestartCacheTimer();
+                    }
+                    else
+                    {
+                        session.Dispose();
+                    }
+                    session = null;
+                }
+
+                session = reuse ?? PreviewSession.Open(options);
+            }
+
+            activeKey = key;
+            if (cached.Count > 0)
+            {
+                RestartCacheTimer();
+            }
             if (clip is null || !TrySetClip(clip))
             {
-                clip = DefaultClip(session.Animations);
+                clip = DefaultClip(session!.Animations);
                 if (clip is not null)
                 {
                     TrySetClip(clip);
@@ -610,7 +775,14 @@ internal sealed class PreviewControl : OpenGlControlBase
             }
 
             var opened = session;
-            Post(() => Opened?.Invoke(opened, started.Elapsed, null));
+            var elapsed = started.Elapsed;
+            Post(() =>
+            {
+                if (session == opened && !suspended && pending is null && !closeRequested)
+                {
+                    Opened?.Invoke(opened, elapsed, null);
+                }
+            });
         }
 #pragma warning disable CA1031 // shown in the window
         catch (Exception exception)
@@ -618,8 +790,28 @@ internal sealed class PreviewControl : OpenGlControlBase
         {
             session?.Dispose();
             session = null;
+            activeKey = null;
             Post(() => Opened?.Invoke(null, started.Elapsed, exception.Message));
         }
+    }
+
+    private void DropCached()
+    {
+        foreach (var entry in cached)
+        {
+            entry.Session.Dispose();
+        }
+        cached.Clear();
+        DisposeExpired();
+    }
+
+    private void DisposeExpired()
+    {
+        foreach (var entry in expired)
+        {
+            entry.Dispose();
+        }
+        expired.Clear();
     }
 
     /// <summary>Selects a clip the model lists. Only an ability's phases (<paramref name="abilityClip"/>) may load a clip file the
