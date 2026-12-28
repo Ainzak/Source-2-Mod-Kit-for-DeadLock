@@ -14,6 +14,7 @@ This is community software, independent of Valve. Game assets are not included.
 ## Desktop app
 
 - Every mod in the Deadlock addons folder in one list or grouped by hero; filter by name, hero or kind.
+- If an update resets mod loading, close Deadlock and choose **Settings → Mods → Enable mod loading**. The app backs up `gameinfo.gi` beside the original and adds missing entries for `Game citadel/addons`, `Mod citadel` and `Write citadel` before `Game citadel`. The latter two keep configuration lookup and writes in the game folder.
 - Enable, disable and delete any mod (renamed in place, nothing copied); install from VPK, zip, 7z or rar.
 - See which mods replace the same files and which one wins; change the load order.
 - After a game update, check every mod and repair the ones that only need stale files removed.

@@ -42,16 +42,19 @@ internal sealed class BrowseView : UserControl
         var header = new StackPanel { Spacing = 8, Margin = new Thickness(12) };
         header.Children.Add(modeSwitch);
         header.Children.Add(search);
-        header.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { sort, category } });
+        sort.Margin = new Thickness(0, 0, 6, 0);
+        header.Children.Add(new WrapPanel { Children = { sort, category } });
         header.Children.Add(mature);
         header.Children.Add(status);
-        var side = new DockPanel { Width = 380, Background = Sidebar };
+        var side = new DockPanel { Width = UiLayout.Load().BrowseWidth, Background = Sidebar };
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         DockPanel.SetDock(header, Dock.Top);
         side.Children.Add(header);
         side.Children.Add(list);
         var root = new DockPanel();
         DockPanel.SetDock(side, Dock.Left);
         root.Children.Add(side);
+        root.Children.Add(MainWindow.SidebarGrip(side, root, (layout, width) => layout.BrowseWidth = width, 400));
         root.Children.Add(new Border { Background = Panel, Child = page });
         Content = root;
 
@@ -206,9 +209,9 @@ internal sealed class BrowseView : UserControl
         var image = new Image { Width = 110, Height = 62, Stretch = Stretch.UniformToFill };
         _ = LoadImageAsync(image, mod.Thumbnail);
         var text = new StackPanel { Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock { Text = mod.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220 });
-        text.Children.Add(new TextBlock { Text = $"{mod.Author} · ♥ {mod.Likes} · {mod.Updated.LocalDateTime:d}", Foreground = Muted, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220 });
-        text.Children.Add(new TextBlock { Text = mod.Hero is { } hero ? $"{mod.Category}: {hero}" : mod.Category, Foreground = Muted, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220 });
+        text.Children.Add(new TextBlock { Text = mod.Name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = $"{mod.Author} · ♥ {mod.Likes} · {mod.Updated.LocalDateTime:d}", Foreground = Muted, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+        text.Children.Add(new TextBlock { Text = mod.Hero is { } hero ? $"{mod.Category}: {hero}" : mod.Category, Foreground = Muted, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
         var card = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Margin = new Thickness(2, 4) };
         card.Children.Add(new Border { CornerRadius = new CornerRadius(4), ClipToBounds = true, Child = image });
         Grid.SetColumn(text, 1);

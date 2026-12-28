@@ -169,6 +169,89 @@ public sealed class PictureTests : IDisposable
         });
     }
 
+    [Fact]
+    public void EmptySelectionDoesNotMeanEveryPictureAndOldRecipesStillLoad()
+    {
+        var empty = new PictureSet("Empty", "Abrams", [new("card", [], Enabled: false)]);
+        Assert.Throws<InvalidDataException>(() => empty.Selected());
+        WriteText("recipe.json", """
+            {"schema":"picture-recipe@1","name":"Old","painting":null,"hero":"Abrams","heroKinds":[],
+             "fit":"Whole","glow":0.5,"speed":1,"sources":[{"file":"sample.png","brightness":0.7}]}
+            """);
+        var old = PictureSet.Load(folder, ["card", "small"]);
+        Assert.Equal(["card", "small"], old.Selected().Select(c => c.Id));
+        Assert.All(old.Choices, c => Assert.Equal(0.7f, Assert.Single(c.Sources).Brightness));
+    }
+
+    [Fact]
+    public void AtlasUpdatesAreConfinedToTheSelectedRectangle()
+    {
+        var atlas = Solid(10, 8, 40);
+        var region = new PictureRegion("test", "Test", 4, 2, 5, 6);
+        region.Copy(atlas, Solid(5, 6, 90), true);
+        Assert.Equal(90, Pixel(atlas, 8, 7)[0]);
+        Assert.Equal(40, Pixel(atlas, 9, 7)[0]);
+        Assert.Throws<InvalidDataException>(() => (region with { X = 6 }).Copy(atlas, Solid(5, 6, 90), true));
+    }
+
+    [Fact]
+    public async Task IndependentPicturesRoundTripThroughGameTextures()
+    {
+        var game = Environment.GetEnvironmentVariable("S2MODKIT_TEST_GAME");
+        if (string.IsNullOrWhiteSpace(game))
+        {
+            Assert.Skip("Set S2MODKIT_TEST_GAME to check picture assignments.");
+            return;
+        }
+
+        var builder = new PictureModBuilder(new AppSettings(game, folder), PictureTargets.Shipped);
+        var token = TestContext.Current.CancellationToken;
+        PictureChoice Choice(string id, byte red)
+        {
+            var file = Path.Combine(folder, $"{red}.png");
+            File.WriteAllBytes(file, new S2ModKit.Infrastructure.PngPreviewImageEncoder().EncodePng(Solid(64, 48, red)));
+            return new(id, [new PictureSource(file)]);
+        }
+
+        var slots = builder.Slots(Hero.Catalogue.First(h => h.Name == "Abrams"));
+        Assert.Equal(7, slots.Count);
+        var set = new PictureSet("Cards", "Abrams", [Choice("card", 30), Choice("card-critical", 120), Choice("card-gloat", 230),
+            Choice("small", 40) with { Enabled = false }]);
+        var cards = await builder.BuildSetAsync(set, token);
+        Assert.Equal(3, cards.Written.Count);
+        var restored = PictureSet.Load(Path.GetDirectoryName(cards.Package)!, []);
+        Assert.Equal(3, restored.Selected().Length);
+        Assert.False(restored.Choices[3].Enabled);
+        Assert.Equal("30.png", restored.Choices[0].Sources[0].Label);
+        var rebuilt = await builder.BuildSetAsync(restored, token);
+        Assert.Equal(cards.Written, rebuilt.Written);
+        File.WriteAllBytes(restored.Choices[0].Sources[0].File, [1, 2, 3]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => builder.BuildSetAsync(restored, token));
+        foreach (var (suffix, red) in new[] { ("", 30), ("_critical", 120), ("_gloat", 230) })
+        {
+            var path = $"panorama/images/heroes/bull_card{suffix}_psd.vtex_c";
+            var decoded = InPlaceTexture.ReadStored(ReadEntry(cards.Package, path), path);
+            Assert.InRange((int)decoded.Rgba[0], red - 8, red + 8);
+        }
+
+        var gallery = builder.Slots(null);
+        Assert.Contains(gallery, x => x.Id == "river");
+        var gif = Path.Combine(folder, "portrait.gif");
+        File.WriteAllBytes(gif, Convert.FromBase64String(TwoFrameGif));
+        var art = await builder.BuildSetAsync(new PictureSet("Gallery", null,
+            [Choice("river", 30), Choice("storm", 230), Choice("rabbit", 120), new("hideout-portrait", [new PictureSource(gif)])]), token);
+        Assert.Equal(4, art.Written.Count);
+        var portrait = PictureTargets.Shipped.Paintings[0];
+        Assert.Contains(portrait.FramesTexture, art.Written);
+        Assert.Equal(portrait.FramesTexture[..^2], ReadMaterial(art.Package, portrait.Material).TextureParams["g_tColor"]);
+        var atlas = PictureTargets.Shipped.Atlases[0].Path;
+        var result = InPlaceTexture.ReadStored(ReadEntry(art.Package, atlas), atlas);
+        Assert.InRange((int)result.Rgba[0], 22, 38);
+        Assert.InRange((int)result.Rgba[400 * 1024 * 4], 222, 238);
+        var untouched = gallery.Single(x => x.Id == "map").Original;
+        Assert.Equal(Pixel(untouched, 20, 20), result.Rgba.AsSpan((20 * 1024 + 700) * 4, 4).ToArray());
+    }
+
     private string WriteText(string name, string text)
     {
         var path = Path.Combine(folder, name);

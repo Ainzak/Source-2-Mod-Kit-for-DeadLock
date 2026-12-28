@@ -33,6 +33,48 @@ public static class InPlaceTexture
     /// <summary>Fills every mip of a template with white using one encoded tile for the entire glow mask.</summary>
     public static byte[] WhiteMask(byte[] compiled, string logicalPath) => WritePixels(compiled, logicalPath, 0, 0, null, false);
 
+    /// <summary>Keep the original BC7 blocks outside the edited rectangles at every mip.</summary>
+    public static byte[] WriteRegions(byte[] compiled, string logicalPath, int width, int height, byte[] rgba,
+        IReadOnlyList<(int X, int Y, int Width, int Height)> regions)
+    {
+        using var resource = new Resource { FileName = logicalPath };
+        resource.Read(new MemoryStream(compiled));
+        if (resource.DataBlock is not Texture { Format: VTexFormat.BC7 } texture || regions.Count == 0 ||
+            regions.Any(r => r.X < 0 || r.Y < 0 || r.Width <= 0 || r.Height <= 0 || r.X > width - r.Width || r.Y > height - r.Height))
+        {
+            throw new InvalidDataException("Unsupported atlas or invalid picture bounds.");
+        }
+
+        var encoded = Write(compiled, logicalPath, width, height, rgba, fastCopy: false, fastBc7: true);
+        var output = (byte[])compiled.Clone();
+        var start = output.Length;
+        for (var level = 0; level < texture.NumMipLevels; level++)
+        {
+            var columns = (Math.Max(1, width >> level) + 3) / 4;
+            var rows = (Math.Max(1, height >> level) + 3) / 4;
+            var size = columns * rows * 16;
+            if (size != texture.CalculateBufferSizeForMipLevel((uint)level))
+            {
+                throw new InvalidDataException("Unexpected BC7 mip layout.");
+            }
+
+            start -= size;
+            var block = 4 << level;
+            foreach (var r in regions)
+            {
+                var left = r.X / block;
+                var right = (r.X + r.Width - 1) / block;
+                for (var y = r.Y / block; y <= (r.Y + r.Height - 1) / block; y++)
+                {
+                    var offset = start + (y * columns + left) * 16;
+                    Array.Copy(encoded, offset, output, offset, (right - left + 1) * 16);
+                }
+            }
+        }
+
+        return output;
+    }
+
     private static byte[] WritePixels(byte[] compiled, string logicalPath, int width, int height, byte[]? rgba, bool fastCopy, bool fastBc7 = false)
     {
         ArgumentNullException.ThrowIfNull(compiled);

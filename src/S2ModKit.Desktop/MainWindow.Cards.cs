@@ -113,13 +113,34 @@ internal sealed partial class MainWindow
     private double CardsRowWidth => Math.Max(CardWidth, (sidePanel?.Width ?? UiLayout.MinListWidth) - 40);
 
     /// <summary>The handle on the mod list's right edge: drag to make the list wider or narrower (remembered per view).</summary>
-    private Border ListGrip(Control side, Control root)
+    private Border ListGrip(Control side, Control root) => SidebarGrip(side, root, (layout, width) =>
+    {
+        if (Cards)
+        {
+            layout.CardsWidth = width;
+            var source = list.ItemsSource;
+            list.ItemsSource = null;
+            list.ItemsSource = source;
+        }
+        else
+        {
+            layout.ListWidth = width;
+        }
+    });
+
+    internal static Border SidebarGrip(Control side, Control root, Action<UiLayout, double> remember, double reserve = 0)
     {
         var grip = new Border { Width = 5, Background = AppTheme.Background, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.SizeWestEast) };
-        ToolTip.SetTip(grip, "Drag to make the mod list wider or narrower");
+        DockPanel.SetDock(grip, Dock.Left);
+        ToolTip.SetTip(grip, "Drag to resize the sidebar");
+        if (reserve > 0)
+        {
+            root.SizeChanged += (_, e) => side.MaxWidth = Math.Clamp(e.NewSize.Width - reserve - grip.Width, UiLayout.MinListWidth, UiLayout.MaxListWidth);
+        }
         (double X, double Width)? dragging = null;
         grip.PointerPressed += (_, e) =>
         {
+            if (!e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
             dragging = (e.GetPosition(root).X, side.Bounds.Width);
             e.Pointer.Capture(grip);
             e.Handled = true;
@@ -128,7 +149,7 @@ internal sealed partial class MainWindow
         {
             if (dragging is { } start)
             {
-                side.Width = Math.Clamp(start.Width + (e.GetPosition(root).X - start.X), UiLayout.MinListWidth, UiLayout.MaxListWidth);
+                side.Width = Math.Clamp(start.Width + (e.GetPosition(root).X - start.X), UiLayout.MinListWidth, Math.Min(side.MaxWidth, UiLayout.MaxListWidth));
             }
         };
         grip.PointerReleased += (_, e) =>
@@ -141,20 +162,10 @@ internal sealed partial class MainWindow
             dragging = null;
             e.Pointer.Capture(null);
             var layout = UiLayout.Load();
-            if (Cards)
-            {
-                layout.CardsWidth = side.Width;
-                var source = list.ItemsSource;                              // headers take the new row width
-                list.ItemsSource = null;
-                list.ItemsSource = source;
-            }
-            else
-            {
-                layout.ListWidth = side.Width;
-            }
-
+            remember(layout, side.Width);
             layout.Save();
         };
+        grip.PointerCaptureLost += (_, _) => dragging = null;
         return grip;
     }
 

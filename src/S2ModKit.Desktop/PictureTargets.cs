@@ -27,6 +27,7 @@ internal sealed record HeroPictureKind(string Id, string Name, string Pattern);
 /// </summary>
 internal sealed record PictureTargets(string WhiteMask, IReadOnlyList<PictureTemplate> Templates, IReadOnlyList<PaintingTarget> Paintings, IReadOnlyList<HeroPictureKind> HeroPictures)
 {
+    public IReadOnlyList<PictureAtlas> Atlases { get; init; } = [];
     public const string Schema = "picture-targets@1";
 
     private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true };
@@ -50,7 +51,22 @@ internal sealed record PictureTargets(string WhiteMask, IReadOnlyList<PictureTem
             }
         }
 
-        return new PictureTargets(file.WhiteMask, [.. file.Templates.OrderBy(template => template.Width * template.Height)], file.Paintings, file.HeroPictures);
+        var ids = file.Paintings.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var atlas in file.Atlases)
+        {
+            foreach (var region in atlas.Regions)
+            {
+                if (!ids.Add(region.Id) || region.X < 0 || region.Y < 0 || region.Width < 1 || region.Height < 1 ||
+                    region.X > 1024 - region.Width || region.Y > 1024 - region.Height ||
+                    atlas.Regions.Any(other => other != region && other.X < region.X + region.Width && region.X < other.X + other.Width &&
+                        other.Y < region.Y + region.Height && region.Y < other.Y + other.Height))
+                {
+                    throw new InvalidDataException($"Invalid or overlapping atlas area '{region.Id}'.");
+                }
+            }
+        }
+
+        return new PictureTargets(file.WhiteMask, [.. file.Templates.OrderBy(template => template.Width * template.Height)], file.Paintings, file.HeroPictures) { Atlases = file.Atlases };
     }
 
     /// <summary>The smallest template that holds <paramref name="frames"/> cells of at least 256 x 256 pixels (null: none does).</summary>
@@ -69,6 +85,7 @@ internal sealed record PictureTargets(string WhiteMask, IReadOnlyList<PictureTem
 
     private sealed record TargetsFile(string Schema, string WhiteMask, List<PictureTemplate> Templates, List<PaintingTarget> Paintings, List<HeroPictureKind> HeroPictures)
     {
+        public List<PictureAtlas> Atlases { get; init; } = [];
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? Rest { get; init; }
     }

@@ -12,12 +12,12 @@ internal static class PictureFrames
 {
     public const int MaxFrames = 1024;
 
-    public static IReadOnlyList<PictureFrame> Read(string path)
+    public static IReadOnlyList<PictureFrame> Read(string path, bool firstOnly = false)
     {
         using var codec = SKCodec.Create(path)
             ?? throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a picture or animation the app can read (png, jpg, webp, bmp, gif).");
         var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        var count = Math.Clamp(codec.FrameCount, 1, MaxFrames);
+        var count = firstOnly ? 1 : Math.Clamp(codec.FrameCount, 1, MaxFrames);
         var frames = new List<PictureFrame>(count);
         var pixels = new List<byte[]>(count);
         for (var i = 0; i < count; i++)

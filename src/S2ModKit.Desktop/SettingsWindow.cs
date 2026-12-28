@@ -30,6 +30,8 @@ internal sealed class SettingsWindow : Window
     private readonly SettingsActions actions;
     private readonly SelectableTextBlock gamePath = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private readonly SelectableTextBlock dataPath = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
+    private readonly SelectableTextBlock loadingStatus = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
+    private readonly Button enableMods = new() { Content = "Enable mod loading…" };
     private readonly SelectableTextBlock status = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
 
     public SettingsWindow(SettingsActions actions)
@@ -43,6 +45,30 @@ internal sealed class SettingsWindow : Window
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var settings = actions.Current();
+        enableMods.Click += async (_, _) =>
+        {
+            enableMods.IsEnabled = false;
+            try
+            {
+                var game = actions.Current();
+                var plan = ModLoading.Inspect(game);
+                if (!plan.Enabled && await new ConfirmDialog("Enable mod loading?",
+                    $"S2ModKit will back up {plan.Path} and add missing search paths for addons, game settings and writes. This enables all active addon packages. Close Deadlock first.", "Enable").ShowDialog<bool>(this))
+                {
+                    var message = plan.Apply(game, new S2ModKit.Infrastructure.SystemGameProcessProbe());
+                    ShowPaths();
+                    ToolTip.SetTip(loadingStatus, message);
+                    return;
+                }
+
+                ShowPaths();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+            {
+                loadingStatus.Text = ex.Message;
+                enableMods.IsEnabled = true;
+            }
+        };
 
         var checkOnStart = new CheckBox { Content = "Look for app updates and new mod files on start", IsChecked = settings.CheckUpdates };
         checkOnStart.IsCheckedChanged += (_, _) => actions.Apply(actions.Current() with { CheckUpdates = checkOnStart.IsChecked == true });
@@ -78,9 +104,10 @@ internal sealed class SettingsWindow : Window
                         Note("The data folder keeps install records, edits, profiles and the log. Moving it copies everything to an empty folder; the old one stays as it was."),
                         Buttons(Action("Open addons folder", actions.OpenAddons))),
                     Group("Mods",
-                        Buttons(Action("Refresh the list", actions.Refresh), Action("Look for mod updates on GameBanana", actions.CheckModUpdates)),
-                        Buttons(Action("Show hidden conflicts", actions.ShowHiddenConflicts)),
-                        Note("Conflicts marked \"Fine, stop warning\" stay hidden until the two mods share more files.")),
+                        ModRow("Mod loading", loadingStatus, enableMods),
+                        ModRow("Installed mods", Note("Scan the addons folder for changes."), Action("Refresh list", actions.Refresh)),
+                        ModRow("GameBanana", Note("Check installed mods for newer files."), Action("Check for updates", actions.CheckModUpdates)),
+                        ModRow("Hidden conflicts", Note("Restore all conflict warnings you dismissed."), Action("Restore warnings", actions.ShowHiddenConflicts))),
                     Group("3D preview",
                         autoPreview,
                         cacheModels,
@@ -109,6 +136,20 @@ internal sealed class SettingsWindow : Window
         var settings = actions.Current();
         gamePath.Text = settings.Game;
         dataPath.Text = settings.Data;
+        try
+        {
+            var enabled = ModLoading.Inspect(settings).Enabled;
+            loadingStatus.Text = enabled ? "citadel/addons is listed in gameinfo.gi" : "Missing search paths in gameinfo.gi";
+            enableMods.Content = enabled ? "Configured" : "Enable mod loading…";
+            ToolTip.SetTip(loadingStatus, "Deadlock updates can reset gameinfo.gi.");
+            enableMods.IsEnabled = !enabled;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            loadingStatus.Text = ex.Message;
+            enableMods.Content = "Unavailable";
+            enableMods.IsEnabled = false;
+        }
     }
 
     /// <summary>A button that runs <paramref name="run"/> (one at a time), shows its message and then <paramref name="after"/>.</summary>
@@ -141,6 +182,22 @@ internal sealed class SettingsWindow : Window
         }
 
         return group;
+    }
+
+    private static Grid ModRow(string label, Control description, Button action)
+    {
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,176"), ColumnSpacing = 12 };
+        row.Children.Add(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { new TextBlock { Text = label, FontWeight = FontWeight.SemiBold }, description },
+        });
+        Grid.SetColumn(action, 1);
+        action.HorizontalAlignment = HorizontalAlignment.Stretch;
+        action.HorizontalContentAlignment = HorizontalAlignment.Center;
+        action.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(action);
+        return row;
     }
 
     private static Grid Row(string label, Control value, Control? action = null)

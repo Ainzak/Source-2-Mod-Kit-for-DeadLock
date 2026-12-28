@@ -21,9 +21,32 @@
       "roomTint": [ 0.31, 0.16, 0.08 ]
     }
   ],
+  "atlases": [
+    {
+      "path": "models/hideout/materials/hideout_portraits_02_color_psd_e147c504.vtex_c",
+      "sha256": "09982A2BEFF79416A0E644E259843E6A72B71585799B108C4679F2AE3870B66F",
+      "regions": [
+        { "id": "river", "name": "River landscape", "x": 0, "y": 0, "width": 672, "height": 280 },
+        { "id": "storm", "name": "Storm at sea", "x": 0, "y": 282, "width": 672, "height": 280 },
+        { "id": "ceremony", "name": "Ceremony", "x": 0, "y": 565, "width": 672, "height": 280 },
+        { "id": "map", "name": "City map", "x": 680, "y": 0, "width": 344, "height": 452 }
+      ]
+    },
+    {
+      "path": "models/hideout/materials/hideout_portraits_color_psd_52e10adb.vtex_c",
+      "sha256": "932CC91A0C8C631B92AD63DD2CBEF77815C9D2B7EB9FECABE868D711FB617EBF",
+      "regions": [
+        { "id": "gentleman", "name": "Man in profile", "x": 419, "y": 278, "width": 313, "height": 204 },
+        { "id": "windows", "name": "Stained glass", "x": 419, "y": 484, "width": 313, "height": 212 },
+        { "id": "rabbit", "name": "Rabbit", "x": 141, "y": 278, "width": 138, "height": 418 },
+        { "id": "queen", "name": "Crowned figure", "x": 3, "y": 278, "width": 137, "height": 418 },
+        { "id": "moon", "name": "Crescent moon", "x": 281, "y": 278, "width": 136, "height": 418 }
+      ]
+    }
+  ],
   "heroPictures": [
-    { "id": "card", "name": "Card", "pattern": "panorama/images/heroes/{hero}_card_psd(_[0-9a-f]{8})?\\.vtex_c" },
-    { "id": "card-critical", "name": "Kill card", "pattern": "panorama/images/heroes/{hero}_card_critical_psd(_[0-9a-f]{8})?\\.vtex_c" },
+    { "id": "card", "name": "Normal card", "pattern": "panorama/images/heroes/{hero}_card_psd(_[0-9a-f]{8})?\\.vtex_c" },
+    { "id": "card-critical", "name": "Critical card", "pattern": "panorama/images/heroes/{hero}_card_critical_psd(_[0-9a-f]{8})?\\.vtex_c" },
     { "id": "card-gloat", "name": "Gloat card", "pattern": "panorama/images/heroes/{hero}_card_gloat_psd(_[0-9a-f]{8})?\\.vtex_c" },
     { "id": "vertical", "name": "Hero select portrait", "pattern": "panorama/images/heroes/{hero}_vertical_psd(_[0-9a-f]{8})?\\.vtex_c" },
     { "id": "small", "name": "Small icon", "pattern": "panorama/images/heroes/{hero}_sm_psd(_[0-9a-f]{8})?\\.vtex_c" },

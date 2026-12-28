@@ -15,8 +15,7 @@ using S2ModKit.Application;
 namespace S2ModKit.Desktop;
 
 /// <summary>A picture mod built earlier (<c>picture-mods/&lt;folder&gt;/recipe.json</c>), to open and build again.</summary>
-internal sealed record SavedPictureMod(string Folder, string Name, string? PaintingId, string? HeroName, IReadOnlyList<string> HeroKinds,
-    PictureFit Fit, float Glow, float Speed, IReadOnlyList<PictureSource> Sources);
+internal sealed record SavedPictureMod(string Folder, string Name, string? HeroName);
 
 internal sealed record PictureInstallResult(string Message, string? PackagePath = null);
 
@@ -28,7 +27,6 @@ internal sealed record PictureInstallResult(string Message, string? PackagePath 
 /// </summary>
 internal sealed class PicturesView : UserControl
 {
-    private const int PreviewHeight = 460;
     private static readonly IBrush Muted = AppTheme.Muted;
     private readonly AppSettings settings;
     private readonly PictureModBuilder builder;
@@ -50,15 +48,36 @@ internal sealed class PicturesView : UserControl
     private readonly SelectableTextBlock status = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private readonly Button showInstalled = new() { Content = "Show in My mods", IsVisible = false };
     private readonly DispatcherTimer player = new();
-    private readonly Dictionary<string, IReadOnlyList<PictureFrame>> decoded = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<(string File, Slider Brightness)> files = [];
+    private readonly Dictionary<string, PictureSet> drafts = [];
+    private readonly Dictionary<string, PictureChoice> choices = [];
+    private readonly Dictionary<string, (CheckBox Box, Button Button, Image Thumb, TextBlock Detail)> rows = [];
+    private readonly CheckBox original = new() { Content = "Show original" };
+    private readonly StackPanel tools = new() { Spacing = 6 };
+    private readonly Button shared = new() { Content = "Set shared image…" };
+    private readonly Button useShared = new() { Content = "Use shared" };
+    private readonly Button stack = new() { Content = "Stack…" };
+    private readonly Button copy = new() { Content = "Copy to…" };
+    private readonly HashSet<string> changed = [];
+    public bool HasUnsavedPictures => changed.Count > 0;
     private readonly List<Image> frames = [];
     private List<WriteableBitmap> playing = [];
+    private List<PictureSlot> slots = [];
+    private readonly Dictionary<(string File, bool Animated, DateTime Stamp), IReadOnlyList<PictureFrame>> decoded = [];
+    private static readonly SemaphoreSlim PreviewGate = new(1, 1);
     private object? target;
+    private PictureSlot? active;
     private int frame;
     private int refresh;
     private int targetSelection;
     private bool loading;
+    private bool listing;
+    private bool building;
+    private IReadOnlyList<string>? shot;
+    private PictureSource[] linked = [];
+    private readonly HashSet<string> dirty = [];
+    private string? HeroName => target switch { Hero hero => hero.Name, SavedPictureMod saved => saved.HeroName, _ => null };
+    private string DraftKey => (target as SavedPictureMod)?.Folder ?? HeroName ?? "Hideout";
+    private PaintingTarget? Painting => PictureTargets.Shipped.Paintings.FirstOrDefault(p => p.Id == active?.Id);
 
     public PicturesView(AppSettings settings, Control modeSwitch)
     {
@@ -76,38 +95,48 @@ internal sealed class PicturesView : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
         header.Children.Add(heroFilter);
-        var side = new DockPanel { Width = 300, Background = AppTheme.Side };
+        var side = new DockPanel { Width = UiLayout.Load().PicturesWidth, Background = AppTheme.Side };
         DockPanel.SetDock(header, Dock.Top);
         side.Children.Add(header);
         side.Children.Add(targets);
 
-        var drop = new Border
+        var all = new Button { Content = "All" };
+        var clear = new Button { Content = "None" };
+        ToolTip.SetTip(shared, "Fill empty rows and update shared images. Custom images stay unchanged.");
+        ToolTip.SetTip(all, "Include every available row");
+        ToolTip.SetTip(clear, "Exclude all rows without losing images");
+        all.Click += (_, _) => SelectAll(true);
+        clear.Click += (_, _) => SelectAll(false);
+        shared.Click += async (_, _) => Assign(await ChooseAsync(), true);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { shared, all, clear } };
+        var footer = new StackPanel { Spacing = 6, Children = { name, build, status, showInstalled } };
+        DockPanel.SetDock(actions, Dock.Top);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        var right = new DockPanel { Margin = new Thickness(10), Children = { actions, footer, new ScrollViewer { Content = heroKinds } } };
+        var replace = new Button { Content = "Replace…" };
+        var restore = new Button { Content = "Restore" };
+        replace.Click += async (_, _) => Assign(await ChooseAsync());
+        stack.Click += async (_, _) =>
         {
-            BorderBrush = AppTheme.Outline,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(10),
-            Background = Brushes.Transparent,
-            Child = new TextBlock { Text = "Drop pictures or GIFs here, or click to choose (one, or two stacked)", Foreground = Muted, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center },
+            if (active is not null && choices[active.Id].Sources is [var first] && await ChooseAsync() is [var second, ..])
+            {
+                Update(choices[active.Id] with { Sources = [first, second], Enabled = true, Shared = false });
+            }
         };
-        DragDrop.SetAllowDrop(drop, true);
-        drop.AddHandler(DragDrop.DropEvent, (_, e) =>
+        restore.Click += (_, _) => Update(new PictureChoice(active!.Id, [], Enabled: false));
+        useShared.Click += (_, _) => Update(choices[active!.Id] with { Sources = linked, Enabled = true, Shared = true });
+        var buttons = new WrapPanel();
+        foreach (var button in new[] { replace, stack, copy, useShared, restore })
         {
-            e.Handled = true;
-            AddFiles(e.DataTransfer.TryGetFiles()?.Select(item => item.TryGetLocalPath()).OfType<string>() ?? []);
-        });
-        drop.PointerPressed += async (_, _) => await ChooseAsync();
-        var right = new StackPanel { Spacing = 8, Margin = new Thickness(12) };
-        right.Children.Add(drop);
-        right.Children.Add(sources);
-        right.Children.Add(Row("Fit", fit, null));
-        right.Children.Add(glowRow);
-        right.Children.Add(speedRow);
-        right.Children.Add(heroKinds);
-        right.Children.Add(name);
-        right.Children.Add(build);
-        right.Children.Add(status);
-        right.Children.Add(showInstalled);
+            button.Margin = new Thickness(0, 0, 6, 4);
+            buttons.Children.Add(button);
+        }
+
+        tools.Children.Add(buttons);
+        tools.Children.Add(sources);
+        tools.Children.Add(Row("Fit", fit, null));
+        tools.Children.Add(glowRow);
+        tools.Children.Add(speedRow);
         showInstalled.Click += async (_, _) =>
         {
             if (showInstalled.Tag is string package && ShowInstalled is { } show)
@@ -115,17 +144,22 @@ internal sealed class PicturesView : UserControl
                 await show(package);
             }
         };
-        var settingsPanel = new Border { Width = 320, Background = AppTheme.Side, Child = new ScrollViewer { Content = right } };
+        var settingsPanel = new Border { Width = 318, Background = AppTheme.Side, Child = right };
 
         var middle = new StackPanel { Spacing = 8, Margin = new Thickness(16) };
         middle.Children.Add(title);
         middle.Children.Add(info);
         middle.Children.Add(roomLight);
+        middle.Children.Add(original);
         middle.Children.Add(preview);
+        middle.Children.Add(tools);
+        DragDrop.SetAllowDrop(middle, true);
+        middle.AddHandler(DragDrop.DropEvent, (_, e) => Assign(Dropped(e)));
         var root = new DockPanel();
         DockPanel.SetDock(side, Dock.Left);
         DockPanel.SetDock(settingsPanel, Dock.Right);
         root.Children.Add(side);
+        root.Children.Add(MainWindow.SidebarGrip(side, root, (layout, width) => layout.PicturesWidth = width, settingsPanel.Width + 320));
         root.Children.Add(settingsPanel);
         root.Children.Add(new Border { Background = AppTheme.Main, Child = new ScrollViewer { Content = middle } });
         Content = root;
@@ -133,64 +167,43 @@ internal sealed class PicturesView : UserControl
         targets.ItemTemplate = new FuncDataTemplate<object>((row, _) => row switch
         {
             string heading => new TextBlock { Text = heading, Foreground = Muted, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0), IsHitTestVisible = false },
-            PaintingTarget painting => Item(painting.Name, $"{painting.Map}, {painting.Place}"),
+            PaintingTarget painting => Item(painting.Map, "Patron portrait and wall art"),
             Hero hero => Item(hero.Name, "Cards, icons, hero screen background"),
             SavedPictureMod saved => Item(saved.Name, "Built before: open to change and build again"),
             _ => new TextBlock(),
         });
         targets.SelectionChanged += (_, _) =>
         {
+            if (listing) return;
             if (targets.SelectedItem is string)
             {
+                listing = true;
                 targets.SelectedItem = target;
+                listing = false;
                 return;
             }
 
-            Select(targets.SelectedItem);
+            _ = SelectAsync(targets.SelectedItem);
         };
         heroFilter.TextChanged += (_, _) => ShowTargets();
-        foreach (var control in new Control[] { fit, roomLight })
-        {
-            control.PropertyChanged += (_, e) =>
-            {
-                if (e.Property == SelectingItemsControl.SelectedIndexProperty || e.Property == ToggleButton.IsCheckedProperty)
-                {
-                    Refresh();
-                }
-            };
-        }
-
-        foreach (var slider in new[] { glow, speed })
-        {
-            slider.PropertyChanged += (_, e) =>
-            {
-                if (e.Property == RangeBase.ValueProperty)
-                {
-                    Refresh();
-                }
-            };
-        }
-
+        original.IsCheckedChanged += (_, _) => Refresh();
+        fit.SelectionChanged += (_, _) => SettingsChanged();
+        glow.ValueChanged += (_, _) => SettingsChanged();
+        speed.ValueChanged += (_, _) => SettingsChanged();
         player.Tick += (_, _) => Advance();
         build.Click += async (_, _) => await BuildAsync();
         ShowTargets();
+        Refresh();
     }
 
-    /// <summary>Installs a built package under its name with its card picture.</summary>
     public Func<PictureBuild, string, Task<PictureInstallResult>>? InstallRequested { get; set; }
-
     public Func<string, Task>? ShowInstalled { get; set; }
 
-    /// <summary>For the window's screenshot mode: the first painting with these pictures.</summary>
     public void ShowForShot(IReadOnlyList<string> pictures)
     {
-        targets.SelectedItem = PictureTargets.Shipped.Paintings.Count > 0 ? PictureTargets.Shipped.Paintings[0] : null;
-        AddFiles(pictures);
+        shot = pictures;
+        targets.SelectedItem = PictureTargets.Shipped.Paintings[0];
     }
-
-    private PaintingTarget? Painting => target as PaintingTarget ?? (target is SavedPictureMod { PaintingId: { } id } ? PictureTargets.Shipped.Paintings.FirstOrDefault(p => p.Id == id) : null);
-
-    private Hero? HeroTarget => target as Hero ?? (target is SavedPictureMod { HeroName: { } hero } ? Hero.Catalogue.FirstOrDefault(h => h.Name == hero) : null);
 
     private void ShowTargets()
     {
@@ -206,139 +219,256 @@ internal sealed class PicturesView : UserControl
             rows.AddRange(saved);
         }
 
+        listing = true;
         targets.ItemsSource = rows;
-        targets.SelectedItem = target is not null && rows.Contains(target) ? target : null;
-        if (target is null)
-        {
-            Select(null);
-        }
+        targets.SelectedItem = target;
+        listing = false;
     }
 
-    private void Select(object? row)
+    private PictureSet Snapshot() => new(string.IsNullOrWhiteSpace(name.Text) ? "Pictures" : name.Text.Trim(), HeroName, [.. choices.Values]);
+
+    private async Task SelectAsync(object? row)
     {
-        var selection = ++targetSelection;
+        if (active is not null) drafts[DraftKey] = Snapshot();
+        var ticket = ++targetSelection;
         target = row;
+        active = null;
+        foreach (var rowControl in rows.Values) (rowControl.Thumb.Source as IDisposable)?.Dispose();
+        rows.Clear();
+        slots = [];
+        dirty.Clear();
+        choices.Clear();
+        linked = [];
         heroKinds.Children.Clear();
-        if (row is SavedPictureMod saved)
-        {
-            Open(saved);
-        }
-
-        var painting = Painting;
-        var hero = HeroTarget;
-        glowRow.IsVisible = speedRow.IsVisible = painting is not null;
-        title.Text = painting?.Name ?? hero?.Name ?? "Pick a painting or a hero";
-        info.Text = painting is not null ? $"{painting.Map}, {painting.Place}. A picture or GIF fills the painting's frame; GIFs play in the game. The painting's own glow (the Patron's eyes) is off; Glow lights the picture by its own colours, against the room's dim light."
-            : hero is not null ? "The first frame of the picture goes on each picture of this hero the game has, at its size. Fill and crop suits cards; Whole picture keeps everything in view."
-            : "Paintings take pictures and GIFs; hero pictures take still pictures.";
-        if (painting is not null && row is not SavedPictureMod)
-        {
-            glow.Value = painting.Glow;
-        }
-
-        if (hero is not null)
-        {
-            var chosen = (row as SavedPictureMod)?.HeroKinds ?? [];
-            foreach (var kind in PictureTargets.Shipped.HeroPictures)
-            {
-                heroKinds.Children.Add(new CheckBox { Content = kind.Name, Tag = kind.Id, IsEnabled = false, IsChecked = chosen.Count == 0 || chosen.Contains(kind.Id) });
-            }
-
-            foreach (var box in heroKinds.Children.OfType<CheckBox>())
-            {
-                box.IsCheckedChanged += (_, _) => Refresh();
-            }
-
-            _ = CheckHeroKindsAsync(hero, selection);
-        }
-
-        if (row is not SavedPictureMod && (painting ?? (object?)hero) is not null && string.IsNullOrWhiteSpace(name.Text))
-        {
-            name.Text = $"{painting?.Name ?? hero!.Name} pictures";
-        }
-
+        preview.Children.Clear();
+        title.Text = "Loading pictures…";
+        info.Text = "";
+        status.Text = "";
+        showInstalled.IsVisible = false;
         Refresh();
-    }
-
-    private async Task CheckHeroKindsAsync(Hero hero, int selection)
-    {
+        if (row is null)
+        {
+            title.Text = "Choose a hero or Hideout";
+            return;
+        }
         try
         {
-            var available = await Task.Run(() => builder.AvailableHeroKinds(hero));
-            if (selection != targetSelection)
+            var key = DraftKey;
+            var hero = HeroName is { } h ? Hero.Catalogue.First(x => x.Name == h) : null;
+            var loaded = await Task.Run(() => builder.Slots(hero));
+            if (ticket != targetSelection) return;
+            slots = loaded;
+            var draft = drafts.GetValueOrDefault(key) ?? (row is SavedPictureMod saved ?
+                PictureSet.Load(saved.Folder, [.. slots.Select(x => x.Id)]) : null);
+            name.Text = draft?.Name ?? $"{HeroName ?? "Hideout"} pictures";
+            foreach (var slot in slots)
             {
-                return;
+                var choice = draft?.Choices.FirstOrDefault(c => c.Id == slot.Id) ??
+                    new PictureChoice(slot.Id, [], slot.Animated ? PictureFit.Whole : PictureFit.Fill, false);
+                choices.Add(slot.Id, choice);
+                if (choice.Shared) linked = choice.Sources;
+                AddRow(slot);
             }
 
-            foreach (var box in heroKinds.Children.OfType<CheckBox>())
+            var missing = (hero is null ? PictureTargets.Shipped.Atlases.SelectMany(a => a.Regions.Select(r => (r.Id, r.Name))) :
+                PictureTargets.Shipped.HeroPictures.Select(k => (k.Id, k.Name))).Where(x => !choices.ContainsKey(x.Id));
+            foreach (var item in missing)
+                heroKinds.Children.Add(new TextBlock { Text = item.Name + " (unavailable)", Foreground = Muted });
+            if (draft?.Choices.Any(c => c.Enabled && !choices.ContainsKey(c.Id)) == true)
+                Say("Some saved targets are unavailable and will be omitted.");
+            if (slots.Count == 0) throw new InvalidDataException("No pictures available.");
+            FocusSlot(slots.FirstOrDefault(x => choices[x.Id].Enabled) ?? slots[0]);
+            if (shot is not null)
             {
-                box.IsEnabled = available.Contains((string)box.Tag!);
-                if (!box.IsEnabled)
-                {
-                    box.IsChecked = false;
-                    box.Content = $"{box.Content} (unavailable)";
-                }
+                Assign([.. shot.Select(path => new PictureSource(path))]);
+                shot = null;
             }
-
-            Refresh();
         }
-        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or KeyNotFoundException or S2ModKit.Domain.S2ModKitException)
         {
-            if (selection == targetSelection)
-            {
-                Say("Could not read the hero pictures: " + exception.Message);
-            }
+            if (ticket == targetSelection) Say(ex.Message);
         }
     }
 
-    private string[] SelectedHeroKinds() =>
-        [.. heroKinds.Children.OfType<CheckBox>().Where(box => box.IsEnabled && box.IsChecked == true).Select(box => (string)box.Tag!)];
-
-    private void Open(SavedPictureMod saved)
+    private void AddRow(PictureSlot slot)
     {
-        loading = true;
-        files.Clear();
-        name.Text = saved.Name;
-        fit.SelectedIndex = saved.Fit == PictureFit.Fill ? 1 : 0;
-        glow.Value = saved.Glow;
-        speed.Value = saved.Speed;
-        foreach (var source in saved.Sources.Where(source => File.Exists(source.File)))
+        var box = new CheckBox { IsChecked = choices[slot.Id].Enabled, VerticalAlignment = VerticalAlignment.Center };
+        var thumb = new Image { Width = 48, Height = 44 };
+        var detail = new TextBlock { Foreground = Muted, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        var button = new Button
         {
-            files.Add((source.File, BrightnessSlider(source.Brightness)));
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(4),
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+            {
+                thumb, new StackPanel { Width = 156, Children = { new TextBlock { Text = slot.Name }, detail } },
+            }
+            },
+        };
+        var panel = new DockPanel { Background = Brushes.Transparent, Children = { box, button } };
+        rows.Add(slot.Id, (box, button, thumb, detail));
+        box.IsCheckedChanged += (_, _) =>
+        {
+            if (loading) return;
+            choices[slot.Id] = choices[slot.Id] with { Enabled = box.IsChecked == true };
+            changed.Add(DraftKey);
+            FocusSlot(slot);
+        };
+        button.Click += (_, _) => FocusSlot(slot);
+        thumb.PointerPressed += async (_, e) =>
+        {
+            if (choices[slot.Id].Sources.Length != 0 || !e.GetCurrentPoint(thumb).Properties.IsLeftButtonPressed) return;
+            e.Handled = true;
+            FocusSlot(slot);
+            Assign(await ChooseAsync());
+        };
+        DragDrop.SetAllowDrop(panel, true);
+        panel.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            FocusSlot(slot);
+            Assign(Dropped(e));
+        });
+        heroKinds.Children.Add(panel);
+        dirty.Add(slot.Id);
+    }
+
+    private static PictureSource[] Dropped(DragEventArgs e)
+    {
+        e.Handled = true;
+        return [.. (e.DataTransfer.TryGetFiles() ?? []).Select(x => x.TryGetLocalPath()).OfType<string>().Take(2).Select(x => new PictureSource(x))];
+    }
+
+    private void SelectAll(bool enabled)
+    {
+        if (active is null) return;
+        changed.Add(DraftKey);
+        foreach (var slot in slots)
+        {
+            var c = choices[slot.Id];
+            choices[slot.Id] = enabled && c.Sources.Length == 0 && linked.Length > 0
+                ? c with { Sources = linked, Shared = true, Enabled = true } : c with { Enabled = enabled };
+            dirty.Add(slot.Id);
+        }
+
+        FocusSlot(active!);
+    }
+
+    private void Assign(PictureSource[] input, bool share = false)
+    {
+        if (building || active is null || input.Length == 0) return;
+        if (share)
+        {
+            changed.Add(DraftKey);
+            linked = input;
+            foreach (var slot in slots)
+            {
+                var c = choices[slot.Id];
+                if (!c.Shared && c.Sources.Length > 0) continue;
+                choices[slot.Id] = c with { Shared = true, Sources = input, Enabled = !c.Shared || c.Enabled };
+                dirty.Add(slot.Id);
+            }
+
+            FocusSlot(active);
+        }
+        else Update(choices[active.Id] with { Sources = input, Enabled = true, Shared = false });
+    }
+
+    private void Update(PictureChoice choice)
+    {
+        changed.Add(DraftKey);
+        choices[choice.Id] = choice;
+        dirty.Add(choice.Id);
+        FocusSlot(active!);
+    }
+
+    private void FocusSlot(PictureSlot slot)
+    {
+        active = slot;
+        var choice = choices[slot.Id];
+        stack.IsEnabled = choice.Sources.Length == 1;
+        copy.IsEnabled = choice.Sources.Length != 0;
+        var destinations = new MenuFlyout();
+        foreach (var other in slots.Where(x => x != slot))
+        {
+            var item = new MenuItem { Header = other.Name };
+            item.Click += (_, _) =>
+            {
+                var source = choices[slot.Id];
+                Update(choices[other.Id] with { Sources = source.Sources, Fit = source.Fit, Enabled = true, Shared = false });
+            };
+            destinations.Items.Add(item);
+        }
+        copy.Flyout = destinations;
+        loading = true;
+        original.IsChecked = false;
+        fit.SelectedIndex = choice.Fit == PictureFit.Fill ? 1 : 0;
+        glow.Value = choice.Glow;
+        speed.Value = choice.Speed;
+        roomLight.IsVisible = glowRow.IsVisible = speedRow.IsVisible = slot.Animated;
+        title.Text = $"{HeroName ?? "Hideout"} / {slot.Name}";
+        info.Text = slot.Animated ? "Pictures and GIFs • Above the fireplace" :
+            HeroName is null ? "Still image • Changes every frame using this art. GIFs use the first frame. Build nearby pictures together to avoid conflicts." :
+            slot.Id is "card-critical" or "card-gloat" ? "Game texture name. The exact HUD trigger is unverified. GIFs use the first frame." :
+            "Drop an image on a row or use Replace. GIFs use the first frame.";
+        sources.Children.Clear();
+        for (int i = 0; i < choice.Sources.Length; i++)
+        {
+            var index = i;
+            var source = choice.Sources[i];
+            var brightness = new Slider { Minimum = 20, Maximum = 200, Value = source.Brightness * 100 };
+            brightness.ValueChanged += (_, _) =>
+            {
+                changed.Add(DraftKey);
+                var c = choices[slot.Id];
+                choices[slot.Id] = c with { Sources = [.. c.Sources.Select((s, j) => j == index ? s with { Brightness = (float)(brightness.Value / 100) } : s)], Shared = false };
+                dirty.Add(slot.Id);
+                Refresh();
+            };
+            sources.Children.Add(new TextBlock { Text = source.Label, TextTrimming = TextTrimming.CharacterEllipsis });
+            sources.Children.Add(Row("Brightness", brightness, "0\\%"));
+            if (choice.Sources.Length == 2)
+            {
+                var remove = new Button { Content = index == 0 ? "Remove top" : "Remove bottom" };
+                remove.Click += (_, _) => Update(choices[slot.Id] with { Sources = [choices[slot.Id].Sources[1 - index]], Shared = false });
+                sources.Children.Add(remove);
+            }
+        }
+
+        if (choice.Sources.Length == 2)
+        {
+            var swap = new Button { Content = "Swap layers" };
+            swap.Click += (_, _) => Update(choices[slot.Id] with { Sources = [.. choices[slot.Id].Sources.Reverse()], Shared = false });
+            sources.Children.Add(swap);
         }
 
         loading = false;
-        ShowSources();
+        Refresh();
     }
 
-    private void AddFiles(IEnumerable<string> paths)
+    private void SettingsChanged()
     {
-        foreach (var path in paths.Take(2 - Math.Min(2, files.Count)))
+        if (loading || active is null) return;
+        changed.Add(DraftKey);
+        choices[active.Id] = choices[active.Id] with
         {
-            try
-            {
-                decoded[path] = PictureFrames.Read(path);
-                files.Add((path, BrightnessSlider(1)));
-            }
-            catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
-            {
-                Say(exception.Message);
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(name.Text) || name.Text.EndsWith(" pictures", StringComparison.Ordinal))
-        {
-            name.Text = files.Count > 0 ? Path.GetFileNameWithoutExtension(files[0].File) : name.Text;
-        }
-
-        ShowSources();
+            Fit = fit.SelectedIndex == 1 ? PictureFit.Fill : PictureFit.Whole,
+            Glow = (float)glow.Value,
+            Speed = (float)speed.Value
+        };
+        dirty.Add(active.Id);
+        Refresh();
     }
 
-    private async Task ChooseAsync()
+    private async Task<PictureSource[]> ChooseAsync()
     {
         if (TopLevel.GetTopLevel(this)?.StorageProvider is not { } storage)
         {
-            return;
+            return [];
         }
 
         var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
@@ -347,148 +477,111 @@ internal sealed class PicturesView : UserControl
             AllowMultiple = true,
             FileTypeFilter = [new FilePickerFileType("Pictures and GIFs") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"] }],
         });
-        AddFiles(picked.Select(item => item.TryGetLocalPath()).OfType<string>());
+        return [.. picked.Select(item => item.TryGetLocalPath()).OfType<string>().Take(2).Select(path => new PictureSource(path))];
     }
 
-    private void ShowSources()
-    {
-        sources.Children.Clear();
-        for (var i = 0; i < files.Count; i++)
-        {
-            var index = i;
-            var (file, brightness) = files[i];
-            var remove = new Button { Content = "Remove" };
-            remove.Click += (_, _) =>
-            {
-                files.RemoveAt(index);
-                ShowSources();
-            };
-            var order = new Button { Content = "Swap", IsVisible = files.Count == 2 };
-            order.Click += (_, _) =>
-            {
-                (files[0], files[1]) = (files[1], files[0]);
-                ShowSources();
-            };
-            var frameCount = decoded.TryGetValue(file, out var read) && read.Count > 1 ? $", {read.Count} frames" : string.Empty;
-            sources.Children.Add(new StackPanel
-            {
-                Spacing = 2,
-                Children =
-                {
-                    new TextBlock { Text = $"{(files.Count == 2 ? index == 0 ? "Top: " : "Bottom: " : string.Empty)}{Path.GetFileName(file)}{frameCount}", TextTrimming = TextTrimming.CharacterEllipsis },
-                    Row("Brightness", brightness, "0\\%"),
-                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { order, remove } },
-                },
-            });
-        }
-
-        Refresh();
-    }
-
-    private Slider BrightnessSlider(float value)
-    {
-        var slider = new Slider { Minimum = 20, Maximum = 200, Value = value * 100 };
-        slider.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == RangeBase.ValueProperty)
-            {
-                Refresh();
-            }
-        };
-        return slider;
-    }
-
-    private PictureFit Fit => fit.SelectedIndex == 1 ? PictureFit.Fill : PictureFit.Whole;
-
-    private IReadOnlyList<PictureLayer> Layers() =>
-        [.. files.Select(item => new PictureLayer(decoded.TryGetValue(item.File, out var read) ? read : decoded[item.File] = PictureFrames.Read(item.File), (float)(item.Brightness.Value / 100)))];
-
-    /// <summary>Composes the preview again a moment after the last change (sliders send many changes).</summary>
     private void Refresh()
     {
-        if (loading)
+        if (loading) return;
+        var ticket = ++refresh;
+        player.Stop();
+        shared.IsEnabled = name.IsEnabled = heroFilter.IsEnabled = !building;
+        tools.IsVisible = original.IsVisible = active is not null;
+        roomLight.IsVisible = active?.Animated == true;
+        if (active is null) shared.IsEnabled = name.IsEnabled = false;
+        useShared.IsEnabled = linked.Length > 0;
+        var count = choices.Values.Count(c => c.Enabled);
+        var missing = choices.Values.Count(c => c.Enabled && c.Sources.Length == 0);
+        build.IsEnabled = !building && count > 0 && missing == 0 && active is not null;
+        build.Content = building ? "Building…" : missing > 0 ? $"Choose {missing} more image(s)" : $"Build & install · {count}";
+        if (active is null) return;
+        loading = true;
+        foreach (var (id, row) in rows)
         {
-            return;
+            var c = choices[id];
+            row.Box.IsChecked = c.Enabled;
+            row.Button.Background = active.Id == id ? AppTheme.Outline : Brushes.Transparent;
+            row.Detail.Text = c.Sources.Length == 0 ? c.Enabled ? "Choose image…" : "Original"
+                : (c.Enabled ? "" : "Off · ") + (c.Shared ? "Shared" : c.Sources[0].Label);
         }
 
-        var ticket = ++refresh;
-        build.IsEnabled = files.Count > 0 && (Painting is not null || SelectedHeroKinds().Length > 0);
+        loading = false;
         DispatcherTimer.RunOnce(async () =>
         {
-            if (ticket == refresh)
-            {
-                await ComposeAsync(ticket);
-            }
-        }, TimeSpan.FromMilliseconds(250));
+            if (ticket == refresh) await ComposeAsync(ticket);
+        }, TimeSpan.FromMilliseconds(100));
     }
+
+    private IReadOnlyList<PictureLayer> Layers(PictureChoice choice, bool animated) => [.. choice.Sources.Select(s =>
+    {
+        var key = (s.File, animated, File.GetLastWriteTimeUtc(s.File));
+        if (!decoded.TryGetValue(key, out var images))
+        {
+            if (decoded.Count >= 12 || decoded.Values.Sum(v => v.Sum(f => f.Image.Rgba.LongLength)) > 96L * 1024 * 1024) decoded.Clear();
+            decoded[key] = images = PictureFrames.Read(s.File, !animated);
+        }
+
+        return new PictureLayer(images, s.Brightness);
+    })];
 
     private async Task ComposeAsync(int ticket)
     {
-        player.Stop();
-        preview.Children.Clear();
-        frames.Clear();
-        if (files.Count == 0)
-        {
-            return;
-        }
-
-        var painting = Painting;
-        var hero = HeroTarget;
-        var layers = Layers();
-        var fitting = Fit;
-        var room = roomLight.IsChecked == true;
-        var glowAmount = (float)glow.Value;
-        var playback = (float)speed.Value;
+        await PreviewGate.WaitAsync();
         try
         {
-            if (painting is not null)
+            if (ticket != refresh || active is null) return;
+            preview.Children.Clear();
+            frames.Clear();
+            foreach (var bitmap in playing) bitmap.Dispose();
+            playing.Clear();
+            var painting = Painting;
+            var compare = original.IsChecked == true;
+            foreach (var slot in slots.OrderByDescending(s => s == active))
             {
-                var composed = await Task.Run(() => PictureModBuilder.PreviewPainting(painting, layers, fitting, playback, PreviewHeight));
-                if (ticket != refresh)
+                if (slot != active && !dirty.Contains(slot.Id)) continue;
+                var c = choices[slot.Id];
+                var image = slot.Original;
+                var scale = Math.Min(1.0, Math.Min(420.0 / image.Width, 370.0 / image.Height));
+                var w = Math.Max(1, (int)(image.Width * scale));
+                var h = Math.Max(1, (int)(image.Height * scale));
+                var animate = slot == active && painting is not null && !compare && c.Enabled;
+                var result = await Task.Run(() => c.Sources.Length == 0 ? null :
+                    animate ? PictureModBuilder.PreviewPainting(painting!, Layers(c, true), c.Fit, c.Speed, h) :
+                    PictureComposer.Compose(Layers(c, false), w, h, c.Fit, 1));
+                if (ticket != refresh) return;
+                var row = rows[slot.Id];
+                if (dirty.Remove(slot.Id))
                 {
-                    return;
+                    var small = result?.Frames[0] ?? image;
+                    var factor = 64.0 / Math.Max(small.Width, small.Height);
+                    var old = row.Thumb.Source as IDisposable;
+                    row.Thumb.Source = Bitmap(PictureComposer.Resize(small, Math.Max(1, (int)(small.Width * factor)), Math.Max(1, (int)(small.Height * factor))), [1, 1, 1]);
+                    old?.Dispose();
                 }
 
-                var tint = room ? painting.RoomTint.Select(channel => channel + glowAmount).ToArray() : [1f, 1f, 1f];
-                playing = [.. composed.Frames.Select(image => Bitmap(image, tint))];
-                var shown = new Image { Width = composed.Frames[0].Width, Height = composed.Frames[0].Height, Source = playing[0] };
+                if (slot != active) continue;
+                var showResult = !compare && c.Enabled && result is not null;
+                var tint = showResult && painting is not null && roomLight.IsChecked == true ?
+                    painting.RoomTint.Select(channel => channel + c.Glow).ToArray() : [1f, 1f, 1f];
+                playing = showResult ? [.. result!.Frames.Select(f => Bitmap(f, tint))] : [Bitmap(image, tint)];
+                var shown = new Image { Width = w, Height = h, Source = playing[0] };
                 frames.Add(shown);
-                preview.Children.Add(new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(138, 90, 43)), BorderThickness = new Thickness(12), Child = shown });
+                preview.Children.Add(shown);
                 frame = 0;
                 if (playing.Count > 1)
                 {
-                    player.Interval = TimeSpan.FromSeconds(1 / Math.Max(1, composed.FramesPerSecond));
+                    player.Interval = TimeSpan.FromSeconds(1 / Math.Max(1, result!.FramesPerSecond));
                     player.Start();
-                }
-
-                info.Text = (info.Text ?? string.Empty).Split(" Preview:")[0] + (playing.Count > 1 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Preview: {playing.Count} frames, a {composed.LoopSeconds:0.##} s loop.") : " Preview: a still picture.");
-            }
-            else if (hero is not null)
-            {
-                var kinds = SelectedHeroKinds();
-                var heroFiles = await Task.Run(() => builder.HeroFiles(hero));
-                if (ticket != refresh)
-                {
-                    return;
-                }
-
-                var still = layers.Select(layer => layer with { Frames = [layer.Frames[0]] }).ToArray();
-                foreach (var (kind, _, width, height) in heroFiles.Where(file => kinds.Contains(file.Kind.Id)).DistinctBy(file => file.Kind.Id))
-                {
-                    var scale = Math.Min(1.0, 220.0 / height);
-                    var (w, h) = (Math.Max(1, (int)(width * scale)), Math.Max(1, (int)(height * scale)));
-                    var image = await Task.Run(() => PictureComposer.Compose(still, w, h, fitting, 1).Frames[0]);
-                    preview.Children.Add(new StackPanel
-                    {
-                        Margin = new Thickness(0, 0, 12, 12),
-                        Children = { new Image { Width = w, Height = h, Source = Bitmap(image, [1f, 1f, 1f]) }, new TextBlock { Text = $"{kind.Name} ({width}x{height})", Foreground = Muted } },
-                    });
                 }
             }
         }
-        catch (Exception exception) when (exception is S2ModKit.Domain.S2ModKitException or InvalidDataException or IOException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or S2ModKit.Domain.S2ModKitException)
         {
-            Say(exception.Message);
+            if (ticket == refresh) Say(ex.Message);
+        }
+        finally
+        {
+            PreviewGate.Release();
         }
     }
 
@@ -506,26 +599,18 @@ internal sealed class PicturesView : UserControl
 
     private async Task BuildAsync()
     {
-        var painting = Painting;
-        var hero = HeroTarget;
-        var kinds = SelectedHeroKinds();
-        if (files.Count == 0 || (painting is null && (hero is null || kinds.Length == 0)) || InstallRequested is null)
-        {
-            return;
-        }
-
-        var label = string.IsNullOrWhiteSpace(name.Text) ? "Pictures" : name.Text.Trim();
-        var request = new PictureRequest(label, painting?.Id, painting is null ? hero?.Name : null, [.. files.Select(item => new PictureSource(item.File, (float)(item.Brightness.Value / 100)))],
-            Fit, (float)glow.Value, (float)speed.Value, kinds);
-        build.IsEnabled = false;
-        build.Content = "Building...";
+        if (building || InstallRequested is null || !build.IsEnabled) return;
+        var request = Snapshot();
+        var key = DraftKey;
+        building = true;
+        targets.IsEnabled = heroKinds.IsEnabled = tools.IsEnabled = false;
+        Refresh();
         showInstalled.IsVisible = false;
-        showInstalled.Tag = null;
         try
         {
-            var layers = Layers();
-            var built = await Task.Run(() => builder.BuildAsync(request, layers));
-            var installed = await InstallRequested(built, label);
+            var built = await Task.Run(() => builder.BuildSetAsync(request));
+            changed.Remove(key);
+            var installed = await InstallRequested(built, request.Name);
             Say(installed.Message);
             showInstalled.Tag = installed.PackagePath;
             showInstalled.IsVisible = installed.PackagePath is not null && ShowInstalled is not null;
@@ -537,8 +622,9 @@ internal sealed class PicturesView : UserControl
         }
         finally
         {
-            build.Content = "Build pictures mod";
-            build.IsEnabled = files.Count > 0 && (Painting is not null || SelectedHeroKinds().Length > 0);
+            building = false;
+            targets.IsEnabled = heroKinds.IsEnabled = tools.IsEnabled = true;
+            Refresh();
         }
     }
 
@@ -557,16 +643,13 @@ internal sealed class PicturesView : UserControl
             {
                 using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "recipe.json")));
                 var r = document.RootElement;
-                if (r.GetProperty("schema").GetString() != PictureModBuilder.RecipeSchema)
+                if (r.GetProperty("schema").GetString() is not (PictureModBuilder.RecipeSchema or "picture-recipe@2"))
                 {
                     continue;
                 }
 
                 string? Text(string key) => r.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                list.Add(new SavedPictureMod(folder, Text("name") ?? Path.GetFileName(folder), Text("painting"), Text("hero"),
-                    [.. r.GetProperty("heroKinds").EnumerateArray().Select(kind => kind.GetString()!)],
-                    Text("fit") == nameof(PictureFit.Fill) ? PictureFit.Fill : PictureFit.Whole, r.GetProperty("glow").GetSingle(), r.GetProperty("speed").GetSingle(),
-                    [.. r.GetProperty("sources").EnumerateArray().Select(source => new PictureSource(Path.Combine(folder, source.GetProperty("file").GetString()!), source.GetProperty("brightness").GetSingle()))]));
+                list.Add(new SavedPictureMod(folder, Text("name") ?? Path.GetFileName(folder), Text("hero")));
             }
             catch (Exception exception) when (exception is IOException or JsonException or KeyNotFoundException or InvalidOperationException)
             {

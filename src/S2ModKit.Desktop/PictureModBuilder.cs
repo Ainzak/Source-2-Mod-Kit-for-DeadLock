@@ -9,7 +9,11 @@ using SteamDatabase.ValvePak;
 namespace S2ModKit.Desktop;
 
 /// <summary>A picture file to place and its brightness (1 = as it is).</summary>
-internal sealed record PictureSource(string File, float Brightness = 1f);
+internal sealed record PictureSource(string File, float Brightness = 1f, string? Sha256 = null, string? OriginalName = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Label => OriginalName ?? Path.GetFileName(File);
+}
 
 /// <summary>
 /// What to build: pictures on a painting (<paramref name="PaintingId"/>) or on a hero's pictures (<paramref name="HeroName"/>, the
@@ -30,7 +34,7 @@ internal sealed record PictureBuild(string Package, string Picture, IReadOnlyLis
 /// under <c>picture-mods</c> in the data folder: the package, the source files (copied), <c>recipe.json</c> (<c>picture-recipe@1</c>,
 /// to edit and build again) and <c>edit.json</c> (input and output hashes).
 /// </summary>
-internal sealed class PictureModBuilder(AppSettings settings, PictureTargets targets)
+internal sealed partial class PictureModBuilder(AppSettings settings, PictureTargets targets)
 {
     public const string Operation = "set_pictures@1";
     public const string RecipeSchema = "picture-recipe@1";

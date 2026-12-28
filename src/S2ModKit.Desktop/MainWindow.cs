@@ -63,6 +63,12 @@ internal sealed partial class MainWindow : Window
     private IReadOnlyList<ModEntry> mods = [];
     private IReadOnlyDictionary<string, DoctorFinding> doctor = new Dictionary<string, DoctorFinding>();
     private readonly SelectableTextBlock updateBanner = new() { Foreground = Warning, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly Button loadingHint = new()
+    {
+        IsVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        Content = new TextBlock { Text = "Mod loading needs setup in gameinfo.gi. Open Settings →", Foreground = Warning, TextWrapping = TextWrapping.Wrap },
+    };
     private readonly Button repairAll = new() { IsVisible = false };
     private readonly Button updateAll = new() { IsVisible = false };
     private readonly SelectableTextBlock managerBanner = new() { Foreground = Warning, TextWrapping = TextWrapping.Wrap, IsVisible = false };
@@ -103,6 +109,30 @@ internal sealed partial class MainWindow : Window
             if (e.Property == TextBlock.TextProperty)
             {
                 AppLog.Shown(listStatus.Text);                              // every message the window shows
+            }
+        };
+        var discardPictures = false;
+        var askingAboutPictures = false;
+        Closing += async (_, e) =>
+        {
+            if (discardPictures || options.UiShot is not null || pictures?.HasUnsavedPictures != true || e.Cancel)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            if (askingAboutPictures)
+            {
+                return;
+            }
+
+            askingAboutPictures = true;
+            discardPictures = await new ConfirmDialog("Discard picture edits?",
+                "Some changes in Pictures have not been built. Closing will discard those drafts.", "Discard and close").ShowDialog<bool>(this);
+            askingAboutPictures = false;
+            if (discardPictures)
+            {
+                Close();
             }
         };
         Closed += (_, _) =>
@@ -208,6 +238,8 @@ internal sealed partial class MainWindow : Window
         cardsView.Click += (_, _) => SetCards(cardsView.IsChecked == true);
         header.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { heroFilter, kindFilter } });
         header.Children.Add(appUpdate);
+        loadingHint.Click += async (_, _) => await OpenSettingsAsync();
+        header.Children.Add(loadingHint);
         header.Children.Add(updateBanner);
         header.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { repairAll, updateAll } });
         repairAll.Click += async (_, _) => await RepairAllAsync(DoctorVerdict.Repairable);
@@ -380,6 +412,21 @@ internal sealed partial class MainWindow : Window
     /// and closes (the 3D view itself may come out empty: it is drawn by OpenGL outside the window's own rendering).</summary>
     private async Task UiShotAsync(string path, AppOptions options)
     {
+        if (string.Equals(options.Tab, "settings", StringComparison.OrdinalIgnoreCase))
+        {
+            var window = CreateSettingsWindow();
+            window.Show(this);
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            using var shot = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
+            shot.Render(window);
+#pragma warning disable CS0618
+            shot.Save(path);
+#pragma warning restore CS0618
+            window.Close();
+            Close();
+            return;
+        }
+
         var placeEffect = string.Equals(options.Tab, "addeffect", StringComparison.OrdinalIgnoreCase);
         var seeThroughShot = string.Equals(options.Tab, "seethrough", StringComparison.OrdinalIgnoreCase);   // --part N see-through, with the 3D view
         var lookShot = string.Equals(options.Tab, "look", StringComparison.OrdinalIgnoreCase);              // --part N with the Glow look's controls in view
@@ -524,6 +571,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task LoadAsync(string? select = null, string? selectPackage = null)
     {
+        loadingHint.IsVisible = ModLoading.ShouldSuggest(settings);
         if (!settings.GameFound)
         {
             listStatus.Text = $"Deadlock not found at {settings.Game}. Choose the game folder (the one with 'citadel').";
@@ -1520,7 +1568,19 @@ internal sealed partial class MainWindow : Window
     private Button SettingsButton()
     {
         var button = new Button { Content = "Settings" };
-        button.Click += async (_, _) => await new SettingsWindow(new SettingsActions(
+        button.Click += async (_, _) => await OpenSettingsAsync();
+        return button;
+    }
+
+    private async Task OpenSettingsAsync()
+    {
+        await CreateSettingsWindow().ShowDialog(this);
+        loadingHint.IsVisible = ModLoading.ShouldSuggest(settings);
+    }
+
+    private SettingsWindow CreateSettingsWindow()
+    {
+        return new SettingsWindow(new SettingsActions(
             () => settings,
             changed =>
             {
@@ -1557,8 +1617,7 @@ internal sealed partial class MainWindow : Window
                     listStatus.Text = "The log is copied: paste it into your report. It holds the app's messages and errors, your folders and mod names.";
                 }
             }),
-            PreviewSpeeds)).ShowDialog(this);
-        return button;
+            PreviewSpeeds));
 
         // runs a main-window action and hands its new status line (if it set one) to the Settings window
         async Task<string?> Report(Func<Task> run)

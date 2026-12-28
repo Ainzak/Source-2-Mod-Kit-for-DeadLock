@@ -24,6 +24,8 @@ internal sealed class UiLayout
     public double ListWidth { get; set; } = 380;
 
     public double CardsWidth { get; set; } = 620;
+    public double BrowseWidth { get; set; } = 380;
+    public double PicturesWidth { get; set; } = 300;
 
     public const double MinListWidth = 300;
     public const double MaxListWidth = 1400;
@@ -39,6 +41,8 @@ internal sealed class UiLayout
             layout.Folded ??= [];
             layout.ListWidth = Math.Clamp(layout.ListWidth, MinListWidth, MaxListWidth);
             layout.CardsWidth = Math.Clamp(layout.CardsWidth, MinListWidth, MaxListWidth);
+            layout.BrowseWidth = Math.Clamp(layout.BrowseWidth, MinListWidth, MaxListWidth);
+            layout.PicturesWidth = Math.Clamp(layout.PicturesWidth, MinListWidth, MaxListWidth);
             return layout;
         }
         catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
