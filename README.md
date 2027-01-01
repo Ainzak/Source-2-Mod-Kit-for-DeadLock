@@ -2,99 +2,53 @@
 
 # Source 2 Mod Kit for Deadlock
 
-S2ModKit is a Windows mod manager for Deadlock with a desktop interface and a command-line toolkit.
-Use **S2ModKit.exe** to browse installed mods, preview models and animations, and install or manage mods.
-Use **s2mod.exe** for command-line workflows, scripts and advanced model operations.
+**[Download for Windows](https://github.com/Ainzak/Source-2-Mod-Kit-for-DeadLock/releases/latest)** · **[S2ModKit on GameBanana](https://gamebanana.com/tools/24877)** · [Desktop guide](docs/USER-GUIDE.md#7-desktop-app-mod-manager-preview-parts-and-colours)
 
-The desktop app is the main interface. Geometry shaping and Blender position-import workflows are
-currently available through the CLI only.
+S2ModKit is a desktop app for finding, managing and editing Deadlock mods. Try a skin on a moving
+hero, change individual parts and save your own version without leaving the app.
 
-This is community software, independent of Valve. Game assets are not included.
+## Get started
 
-## Desktop app
+1. Choose the **Windows installer** for GameBanana 1-click installs, or extract the **portable ZIP** to a writable folder.
+2. Open **S2ModKit.exe**. If it can't find Deadlock through Steam, go to **Settings → Game → Change** and select the `game` folder containing `citadel`.
+3. Open **Browse GameBanana** to find a mod, or install a local VPK, ZIP, 7z or RAR file. Open **My mods** to preview it and choose what to enable.
 
-- Every mod in the Deadlock addons folder in one list or grouped by hero; filter by name, hero or kind.
-- If an update resets mod loading, close Deadlock and choose **Settings → Mods → Enable mod loading**. The app backs up `gameinfo.gi` beside the original and adds missing entries for `Game citadel/addons`, `Mod citadel` and `Write citadel` before `Game citadel`. The latter two keep configuration lookup and writes in the game folder.
-- Enable, disable and delete any mod (renamed in place, nothing copied); install from VPK, zip, 7z or rar.
-- See which mods replace the same files and which one wins; change the load order.
-- After a game update, check every mod and repair the ones that only need stale files removed.
-- Preview models with animations, play a hero's abilities and compare a mod with the game's model.
-- Hide, recolor, resize, move and turn whole parts with a live preview, and build one edited copy; no Valve tools needed.
-- Put effects on a hero: pick any effect of the game or another mod in a window with its own preview, then click where it sits.
-- Merge several mods into one and split them back.
-- After a game update, bring older hero models up to date in one click.
-- Colour themes: five ready-made ones, or pick every colour yourself.
-- Browse and install Deadlock mods from GameBanana inside the app; see when a mod you have gets a new file there.
-- Profiles: save the set of enabled mods under a name and switch between sets.
-- Play a sound mod's sounds next to the game's originals.
-- Installer with a free choice of folder, and new versions offered in the app.
+The 3D preview requires OpenGL 4.6. S2ModKit is a community project independent of Valve. Game assets are not included.
 
-## Getting started
+## Manage your mods
 
-Download the [latest Windows release](https://github.com/Ainzak/Source-2-Mod-Kit-for-DeadLock/releases/latest):
-run the setup program and choose where to install it (the app then offers new versions itself), or extract the
-portable zip anywhere you can write. The app looks for Deadlock through Steam; use **Settings** (**Game: Change...**) if it
-cannot find the installation. The 3D preview needs OpenGL 4.6.
+- Group mods by hero, filter by name or type, switch versions and check for new files on GameBanana.
+- See which files conflict and which mod wins. Change the load order and save different setups as **Profiles**.
+- Merge mods into one package. Use **Split** to switch back to the originals.
+- Choose a built-in theme or customize the colours yourself.
 
-See [the desktop guide](docs/USER-GUIDE.md#7-desktop-app-mod-manager-preview-parts-and-colours) for the app,
-[the CLI reference](docs/CLI-REFERENCE.md) for commands, and
-[the compatibility matrix](docs/COMPATIBILITY.md) for model-editing limitations.
-The [automation guide](docs/AUTOMATION.md) covers scripted CLI workflows.
+## Preview and edit
 
-## Command-line toolkit
+- **Compare models and sounds.** Switch between the original hero and different skins. Play ability animations, pause and scrub the timeline. Listen to a sound replacement alongside the original.
+- **Edit multiple parts at once.** Click the model to pick a part or hover over the list to highlight it. Use **Select multiple parts** or **Select all** to recolour, resize or move parts together. Enter exact values or use the sliders.
+- **Customize the look.** Hide or rotate parts, pick a colour directly from the model, or limit a recolour to similar shades. Adjust shine, glow and transparency. Save glow settings as presets.
+- **Add effects.** Browse effects from the game or another mod, preview them and place them on a hero.
+- **Build edited mod** saves a separate copy and remembers your edits. No Valve tools are needed for these edits.
 
-The CLI provides archive and model inspection, recipes, build verification, packaging and addon
-workflows. Advanced geometry operations require explicit selections and parameters; they do not
-automatically infer body parts or fit clothing. They remain available for technical users, with
-no geometry-shaping controls in the desktop app at present.
+Glow and transparency can look different under in-game lighting. Check the result in Deadlock.
 
-<details>
-<summary>Advanced geometry operations and compatibility limits</summary>
+## Pictures (WIP)
 
-### Geometry and authoring commands (CLI only)
+Use different images for hero portraits, icons, backgrounds and the Normal, Critical and Gloat cards in one mod.
+Drag images onto individual slots, adjust cropping and brightness, and compare each result with the original.
 
-- Remove complete draw-call components across every present LOD.
-- Uniformly scale and/or translate exclusively owned vertex components.
-- Apply bounded per-axis scale or rotation around a typed pivot on characterized vertex buffers.
-- Transform the supported embedded visual/convex-physics accessory profile atomically.
-- Transform explicitly selected disconnected triangle islands inside a broader draw call.
-- Opt into experimental complete-buffer scaling or axis-ramp region scaling on eligible parts.
-- Shape an eligible buffer with a local ellipsoid or disjoint mirrored pair, or apply one common
-  field atomically to several eligible ordinary buffers.
-- Author experimental protected directional fields or disjoint pairs with source-backed CLI
-  commands and matched region/silhouette previews across every LOD.
-- Preview selected and excluded geometry across every LOD before building.
-- Inspect component candidates and scaffold recipes without publishing a mutation.
-- Export Blender geometry, validate all-LOD position returns and build independently verified
-  existing-mesh sculpts through a bounded import contract (`authoring` commands in the
-  [CLI reference](docs/CLI-REFERENCE.md#position-authoring)).
-- Build, verify, package, explicitly install, observe, and receipt-rollback owned addons.
+You can also replace the Patron portrait above the fireplace and other paintings in the Hideout.
+**Animated GIFs play on the Patron portrait.** Other slots use the first frame.
 
-Support is structural, not hero-name based. Unknown layouts, incomplete LOD coverage, ambiguous
-selectors, shared ownership, input drift, and unexplained resource changes fail closed. Affine
-transforms require a reported version-4 capability and independently verified bounds; they do not
-enable topology edits, morph edits, or arbitrary vertex selection.
+## After a Deadlock update
 
-Experimental editing requires `--experimental` discovery and an explicitly acknowledged recipe.
-It verifies prescribed geometry, conservative box expansion and unchanged data, but does not qualify
-sphere containment, occlusion proxies or collision correspondence. It is not anatomical sculpting:
-hair, clothing and animation may not follow an enlarged part. See the compatibility matrix before
-using an experimental edit.
+- Run **Check mods** to find outdated files and see which mods the app can repair. **Re-apply edits** rebuilds saved changes against updated files.
+- If a patch disabled mod loading, close Deadlock and use **Settings → Mods → Enable mod loading**. S2ModKit backs up `gameinfo.gi` before adding missing entries.
 
-</details>
+## Optional command line
 
-### CLI quick start
-
-```powershell
-$s2mod = '.\s2mod.exe'
-& $s2mod doctor --format json
-& $s2mod catalog heroes list `
-  --catalogue '.\catalogues\deadlock-current.json' `
-  --source-vpk '<Deadlock game>\citadel\pak01_dir.vpk'
-```
-
-JSON output supports scripts and other tools. The CLI is non-interactive;
-the former `s2mod interactive` terminal mode was retired in 0.4.0.
+Use `s2mod.exe` for [automation](docs/AUTOMATION.md), advanced geometry shaping and Blender position imports.
+See the [CLI reference](docs/CLI-REFERENCE.md) and [model editing limits](docs/COMPATIBILITY.md).
 
 ## Building from source
 
@@ -106,14 +60,7 @@ dotnet build S2ModKit.slnx --configuration Release
 dotnet test --solution S2ModKit.slnx --configuration Release --no-build
 ```
 
-For contributor checks, use `scripts/Invoke-Verification.ps1`. The optional native meshoptimizer
-codec ships with the release (`meshoptimizer.dll` next to `s2mod.exe`; `S2MODKIT_MESHOPTIMIZER_PATH` overrides it); removal and inspection do not require it.
-
-## Safety and scope
-
-Imported inputs are never overwritten. Game-directory changes require explicit user authorization and
-use the addon management commands and their verification checks. Offline verification is not proof that Deadlock
-will render or behave correctly; live player testing remains a separate step.
+For contributor checks, use `scripts/Invoke-Verification.ps1`.
 
 ## License
 
